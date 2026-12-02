@@ -127,6 +127,7 @@ def test_label_volume_is_written_on_request_and_skips_schematic_structures(tmp_p
     ]
     manifest = package.build_package(tmp_path, "TEST-02", src["dataset"], labels, ONTOLOGY, samples=4000, label_volume=True)
     block = manifest["label_volume"]
+    assert block["filled_mm"] == package.LABEL_FILL_MM
     assert block["excluded_schematic"] == [schematic["id"]]
     assert [s["id"] for s in block["structures"]] == ["malleus", "scala_tympani"]
     blob = (tmp_path / block["file"]).read_bytes()

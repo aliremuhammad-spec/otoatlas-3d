@@ -99,6 +99,43 @@ def build(items: list[Item], spacing_mm: float = GRID_MM) -> LabelVolume:
     )
 
 
+def fill(vol: LabelVolume, exclude: set[str], mm: float = 1.0) -> tuple[LabelVolume, int]:
+    """Give unlabelled voxels within `mm` (6-connected steps) of a structure that structure's value.
+
+    In the real specimens about a fifth of the tissue the colour volume shows has no label of its own (soft tissue on
+    the bone, thin septa, colour reaching a little past the masks), and most of it lies within 1 mm of a structure.
+    Without this, hiding the temporal bone leaves a ghost shell of that tissue. Structures in `exclude` (the air
+    spaces) do not spread: tissue next to an air cell is its wall, not air. Labelled voxels never change.
+    Returns the filled volume and how many voxels were filled.
+    """
+    out = vol.data.copy()
+    blocked = np.zeros(256, bool)
+    blocked[0] = True
+    for sid in exclude:
+        if sid in vol.values:
+            blocked[vol.values[sid]] = True
+    steps = int(round(mm / vol.spacing_mm))
+    filled = 0
+    for _ in range(steps):
+        before = filled
+        for axis in range(3):
+            for direction in (1, -1):
+                src = np.roll(out, direction, axis=axis)
+                # np.roll wraps around; the wrapped slab must not act as a neighbour.
+                edge = [slice(None)] * 3
+                edge[axis] = slice(0, 1) if direction == 1 else slice(-1, None)
+                src[tuple(edge)] = 0
+                take = (out == 0) & ~blocked[src]
+                n = int(take.sum())
+                if n:
+                    out[take] = src[take]
+                    filled += n
+                del src, take
+        if filled == before:
+            break
+    return LabelVolume(data=out, spacing_mm=vol.spacing_mm, origin_mm=vol.origin_mm, dims=vol.dims, values=vol.values), filled
+
+
 def encode(vol: LabelVolume) -> bytes:
     """The bytes of `labels.u8.gz`."""
     return gzip.compress(vol.data.tobytes(), compresslevel=9, mtime=0)
@@ -110,7 +147,9 @@ def decode(blob: bytes, dims: tuple[int, int, int]) -> np.ndarray:
     return np.frombuffer(gzip.decompress(blob), np.uint8).reshape(nz, ny, nx)
 
 
-def manifest_block(vol: LabelVolume, blob: bytes, file: str, excluded: list[str]) -> dict:
+def manifest_block(
+    vol: LabelVolume, blob: bytes, file: str, excluded: list[str], filled_mm: float = 0.0, not_spread: list[str] | None = None
+) -> dict:
     return {
         "file": file,
         "bytes": len(blob),
@@ -120,4 +159,6 @@ def manifest_block(vol: LabelVolume, blob: bytes, file: str, excluded: list[str]
         "structures": [{"id": k, "value": v} for k, v in sorted(vol.values.items(), key=lambda kv: kv[1])],
         "excluded_schematic": sorted(excluded),
         "layout": "gzip of uint8 [z][y][x], x fastest; 0 means no structure; nearest neighbour from each label",
+        "filled_mm": filled_mm,
+        "not_spread": sorted(not_spread or []),
     }

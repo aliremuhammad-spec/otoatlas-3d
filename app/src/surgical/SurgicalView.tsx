@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nProvider';
-import { loadColourVolume, loadLabelVolume, type ColourSpecimen } from './loadColour';
+import { colourBox, cropLabels, loadColourVolume, loadLabelVolume, type ColourSpecimen } from './loadColour';
 import { PICK_STRENGTH, buildLut, type StructureState } from './lut';
 import { chooseTier, adaptScale, type DeviceProfile, type Quality } from './tier';
 import { NoWebGL2Error, VolumeRenderer } from './VolumeRenderer';
@@ -196,7 +196,8 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
               !cancelled && setPhase({ kind: 'loading', step: 2, fraction: p.fraction }),
             );
             if (cancelled) return;
-            renderer.setLabels(labels);
+            const box = colourBox(specimen.colour);
+            renderer.setLabels(cropLabels(labels, box.min, box.max));
             labelsFor.current = specimen.path;
           } catch {
             // The picture works without labels; only the structure list is lost.

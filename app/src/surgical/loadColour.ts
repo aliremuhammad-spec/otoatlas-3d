@@ -125,3 +125,43 @@ export async function loadLabelVolume(
   onProgress?.({ fraction: 1 });
   return { dims: block.dims, spacingMm: block.spacingMm, originMm: block.originMm, data };
 }
+
+/**
+ * The part of a label volume inside a box (mm, voxel centres), plus one voxel around it. The published label
+ * volume covers every mask of the specimen (ZETA: 641 x 579 x 475 voxels, 176 MB as a texture), far more than
+ * the colour block; only the part the colour can show is sent to the graphics card.
+ */
+export function cropLabels(l: LabelData, min: readonly [number, number, number], max: readonly [number, number, number]): LabelData {
+  const lo = [0, 1, 2].map((k) => Math.max(0, Math.floor(((min[k] ?? 0) - (l.originMm[k] ?? 0)) / l.spacingMm) - 1));
+  const hi = [0, 1, 2].map((k) =>
+    Math.min((l.dims[k] ?? 1) - 1, Math.ceil(((max[k] ?? 0) - (l.originMm[k] ?? 0)) / l.spacingMm) + 1),
+  );
+  const [x0 = 0, y0 = 0, z0 = 0] = lo;
+  const [x1 = 0, y1 = 0, z1 = 0] = hi;
+  if (x1 < x0 || y1 < y0 || z1 < z0) return { ...l, dims: [1, 1, 1], data: new Uint8Array(1) };
+  const d: [number, number, number] = [x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1];
+  if (d[0] === l.dims[0] && d[1] === l.dims[1] && d[2] === l.dims[2]) return l;
+  const [nx, ny] = l.dims;
+  const out = new Uint8Array(d[0] * d[1] * d[2]);
+  for (let z = 0; z < d[2]; z++) {
+    for (let y = 0; y < d[1]; y++) {
+      const from = ((z0 + z) * ny + y0 + y) * nx + x0;
+      out.set(l.data.subarray(from, from + d[0]), (z * d[1] + y) * d[0]);
+    }
+  }
+  const s = l.spacingMm;
+  return { dims: d, spacingMm: s, originMm: [l.originMm[0] + x0 * s, l.originMm[1] + y0 * s, l.originMm[2] + z0 * s], data: out };
+}
+
+/** The box (voxel centres, mm) that any colour tier of a specimen covers. */
+export function colourBox(colour: ManifestColour): { min: [number, number, number]; max: [number, number, number] } {
+  const min: [number, number, number] = [Infinity, Infinity, Infinity];
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  for (const t of colour.tiers) {
+    for (const k of [0, 1, 2] as const) {
+      min[k] = Math.min(min[k], t.originMm[k]);
+      max[k] = Math.max(max[k], t.originMm[k] + (t.dims[k] - 1) * t.spacingMm);
+    }
+  }
+  return { min, max };
+}

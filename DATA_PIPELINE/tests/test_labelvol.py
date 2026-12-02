@@ -73,3 +73,19 @@ def test_file_round_trip_and_manifest_block():
     assert block["structures"] == [{"id": "a", "value": 1}]
     assert block["excluded_schematic"] == ["membranous_x"]
     assert block["bytes"] == len(blob)
+
+
+def test_fill_spreads_tissue_labels_but_not_air_and_keeps_labelled_voxels():
+    data = np.zeros((1, 1, 20), np.uint8)  # [z][y][x]
+    data[0, 0, 5] = 1  # bone
+    data[0, 0, 14] = 2  # air cells
+    vol = L.LabelVolume(data=data, spacing_mm=0.25, origin_mm=(0.0, 0.0, 0.0), dims=(20, 1, 1), values={"bone": 1, "air": 2})
+    out, n = L.fill(vol, {"air"}, mm=1.0)
+    row = out.data[0, 0]
+    # Four steps of 0.25 mm either side of the bone voxel; the air voxel does not spread and is not overwritten.
+    assert list(row[1:10]) == [1] * 9
+    assert row[0] == 0 and row[10] == 0
+    assert row[14] == 2 and row[13] == 0 and row[15] == 0
+    assert n == 8
+    # No wrap-around across the volume's edge.
+    assert row[19] == 0
