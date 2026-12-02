@@ -336,3 +336,6 @@ implantation → 4 stapes, cholesteatoma, endoscopes → 5 sandbox, studio, asse
 - jsdom has no `scrollIntoView`; guard it.
 - `react-hooks/exhaustive-deps`: use the ref pattern (`selectRef`, `showRef`).
 - Arabic numerals: Western digits by default; `localizeDigits` handles the setting.
+- Package files under `/content/` are cached stale-while-revalidate: a rebuilt file with the same name is served old once.
+  The label volume is fetched as `labels.u8.gz?v=<bytes>` for that reason; do the same for any new file whose name stays
+  when it is rebuilt.

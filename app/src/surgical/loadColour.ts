@@ -115,7 +115,10 @@ export async function loadLabelVolume(
   onProgress?: (p: LoadProgress) => void,
   base = CONTENT_BASE,
 ): Promise<LabelData> {
-  const compressed = await fetchBytes(`${base}/${path}/${block.file}`, (received, total) => {
+  // The file keeps its name when it is rebuilt, and the content cache answers with its old copy first
+  // (stale-while-revalidate); the size in the query makes a rebuilt file a new address, so a fresh manifest
+  // is never paired with old labels.
+  const compressed = await fetchBytes(`${base}/${path}/${block.file}?v=${block.bytes}`, (received, total) => {
     const expected = total ?? block.bytes;
     onProgress?.({ fraction: 0.8 * Math.min(1, received / Math.max(1, expected)) });
   });
