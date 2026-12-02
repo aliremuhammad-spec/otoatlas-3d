@@ -1,10 +1,13 @@
 import { useI18n } from '../i18n/I18nProvider';
 import { displayName, latinLine } from '../viewer/names';
 import type { SurgicalStructure } from './loadColour';
+import { LABEL_SEARCH_MM } from './pick';
 
 interface Props {
   /** The picked structure, or null for tissue that has no structure label. */
   structure: SurgicalStructure | null;
+  /** Distance from the point clicked to the label used, mm; above 0.25 mm the tissue clicked has no label itself. */
+  offsetMm: number;
   onHide: (id: string) => void;
   onIsolate: (id: string) => void;
   onClose: () => void;
@@ -13,7 +16,7 @@ interface Props {
 /**
  * What was picked in the surgical picture. Built for this screen only: the anatomical viewer has its own card.
  */
-export function SurgicalCard({ structure, onHide, onIsolate, onClose }: Props) {
+export function SurgicalCard({ structure, offsetMm, onHide, onIsolate, onClose }: Props) {
   const { t, locale } = useI18n();
   const name = structure ? displayName(structure.names, locale) : t('surgical.pick.unlabelled');
   const latin = structure ? latinLine(structure.names, locale) : null;
@@ -31,6 +34,11 @@ export function SurgicalCard({ structure, onHide, onIsolate, onClose }: Props) {
       {latin && (
         <p className="surgical__card-latin" lang="la">
           {latin}
+        </p>
+      )}
+      {structure && offsetMm > LABEL_SEARCH_MM && (
+        <p className="note" data-testid="surgical-card-nearest">
+          {t('surgical.pick.nearest', { mm: Math.round(offsetMm * 10) / 10 })}
         </p>
       )}
       {structure?.group && <p>{t('surgical.pick.group', { group: displayName(structure.group.names, locale) })}</p>}

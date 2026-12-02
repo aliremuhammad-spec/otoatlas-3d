@@ -200,6 +200,7 @@ export const en = {
   'surgical.pick.hide': 'Hide it',
   'surgical.pick.note': 'Click or tap the picture to name what is under it. Names come from the segmentation (draft).',
   'surgical.pick.hint': 'Click or tap a structure to name it.',
+  'surgical.pick.nearest': 'The tissue clicked has no label itself; this is the nearest labelled structure, {mm} mm away.',
   'surgical.loadError': 'The colour data could not be loaded. Check the connection and try again.',
   'surgical.retry': 'Try again',
   'surgical.canvasLabel': 'Surgical view of the specimen. Drag to turn, pinch or scroll to zoom.',

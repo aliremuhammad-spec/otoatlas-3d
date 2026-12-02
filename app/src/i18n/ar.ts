@@ -202,6 +202,7 @@ export const ar: Record<MessageKey, string> = {
   'surgical.pick.hide': 'إخفاؤها',
   'surgical.pick.note': 'انقر أو المس الصورة لتعرف اسم ما تحتها. الأسماء من التقطيع (مسودة).',
   'surgical.pick.hint': 'انقر أو المس بنية لتعرف اسمها.',
+  'surgical.pick.nearest': 'النسيج الذي نقرت عليه بلا تسمية؛ هذه أقرب بنية مسمّاة، على بعد {mm} مم.',
   'surgical.loadError': 'تعذّر تحميل بيانات الألوان. تأكد من الاتصال ثم أعد المحاولة.',
   'surgical.retry': 'أعد المحاولة',
   'surgical.canvasLabel': 'الرؤية الجراحية للعيّنة. اسحب للتدوير، واقرص أو مرّر للتكبير.',

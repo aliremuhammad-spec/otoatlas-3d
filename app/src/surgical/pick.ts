@@ -36,6 +36,12 @@ export interface PickHit {
 const SURFACE = 0.5;
 /** Colour and labels agree to about 0.15 mm (WP0); a surface voxel without a label borrows the nearest within this. */
 export const LABEL_SEARCH_MM = 0.25;
+/**
+ * In the real specimens about a fifth of the opaque colour voxels have no label of their own (soft tissue on the
+ * bone, thin septa, the colour reaching a little past the masks); most lie within 1 mm of a labelled structure.
+ * A pick there names the nearest labelled structure within this distance and says how far it is.
+ */
+export const LABEL_NEAR_MM = 1;
 
 /** Direction of the ray through a point of the picture (normalised device coordinates, y up). */
 export function rayDirection(invVP: readonly number[], eye: V3, ndcX: number, ndcY: number): V3 {
@@ -151,7 +157,7 @@ export function pickAlongRay(
     if (!labels) return { point, value: 0, labelOffsetMm: 0 };
     // Look a little inside the surface for the label: the outermost colour voxel can fall just outside a mask.
     const inside: V3 = [point[0] + dir[0] * s * 0.5, point[1] + dir[1] * s * 0.5, point[2] + dir[2] * s * 0.5];
-    const near = nearestLabel(labels, inside, visible);
+    const near = nearestLabel(labels, inside, visible, LABEL_NEAR_MM);
     return { point, value: near.value, labelOffsetMm: near.distanceMm };
   }
   return null;

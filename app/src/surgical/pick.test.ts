@@ -89,6 +89,28 @@ describe('picking', () => {
     expect(pickAlongRay([0, 50, 40], [0, 0, -1], colour, null, all, 0)).toBeNull();
   });
 
+  it('names the nearest labelled structure up to 1 mm away, and says how far it is', () => {
+    const colour = ballColour(0.15);
+    const labels = ballLabels();
+    // Labels only for the core: the shell surface at 3 mm is 1.6 mm from the core, too far.
+    const coreOnly = { ...labels, data: labels.data.map((v) => (v === 2 ? 2 : 0)) };
+    expect(pickAlongRay([0, 0, 40], [0, 0, -1], colour, coreOnly, all, 0)?.value).toBe(0);
+    // Labels that stop 0.6 mm short of the colour surface.
+    const shrunk = ballLabels();
+    const n = shrunk.dims[0];
+    const o = shrunk.originMm[0];
+    for (let z = 0; z < n; z++)
+      for (let y = 0; y < n; y++)
+        for (let x = 0; x < n; x++) {
+          const r = Math.hypot(o + x * 0.125, o + y * 0.125, o + z * 0.125);
+          if (r > R - 0.6) shrunk.data[(z * n + y) * n + x] = 0;
+        }
+    const hit = pickAlongRay([0, 0, 40], [0, 0, -1], colour, shrunk, all, 0);
+    expect(hit?.value).toBe(1);
+    expect(hit?.labelOffsetMm).toBeGreaterThan(0.4);
+    expect(hit?.labelOffsetMm).toBeLessThan(0.8);
+  });
+
   it('borrows the nearest label when the surface voxel has none, but not from far away', () => {
     const labels = ballLabels();
     expect(nearestLabel(labels, [0, 0, R + 0.1], all).value).toBe(1);
