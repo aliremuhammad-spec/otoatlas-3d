@@ -198,7 +198,7 @@ export const en = {
   'surgical.pick.unlabelledNote': 'This tissue has colour but no structure label in the segmentation.',
   'surgical.pick.group': 'Group: {group}',
   'surgical.pick.hide': 'Hide it',
-  'surgical.pick.note': 'Click or tap the picture to name what is under it. Names come from the segmentation (draft).',
+  'surgical.pick.note': 'Click or tap the picture to name what is under it. Names come from the segmentation (draft); unlabelled tissue within 1 mm of a structure is counted with it.',
   'surgical.pick.hint': 'Click or tap a structure to name it.',
   'surgical.pick.nearest': 'The tissue clicked has no label itself; this is the nearest labelled structure, {mm} mm away.',
   'surgical.loadError': 'The colour data could not be loaded. Check the connection and try again.',

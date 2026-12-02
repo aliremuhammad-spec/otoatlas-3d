@@ -200,7 +200,7 @@ export const ar: Record<MessageKey, string> = {
   'surgical.pick.unlabelledNote': 'لهذا النسيج لون لكن لا تسمية له في التقطيع.',
   'surgical.pick.group': 'المجموعة: {group}',
   'surgical.pick.hide': 'إخفاؤها',
-  'surgical.pick.note': 'انقر أو المس الصورة لتعرف اسم ما تحتها. الأسماء من التقطيع (مسودة).',
+  'surgical.pick.note': 'انقر أو المس الصورة لتعرف اسم ما تحتها. الأسماء من التقطيع (مسودة)؛ النسيج غير المسمّى على بعد 1 مم أو أقل من بنية يُحسب معها.',
   'surgical.pick.hint': 'انقر أو المس بنية لتعرف اسمها.',
   'surgical.pick.nearest': 'النسيج الذي نقرت عليه بلا تسمية؛ هذه أقرب بنية مسمّاة، على بعد {mm} مم.',
   'surgical.loadError': 'تعذّر تحميل بيانات الألوان. تأكد من الاتصال ثم أعد المحاولة.',

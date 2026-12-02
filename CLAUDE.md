@@ -1,6 +1,6 @@
 # OtoAtlas 3D: handoff for the next session
 
-Last updated 28 November 2026, WP0 and WP1 finished (merged to `main`), WP2 part 1 (surgical view as its own entry, colour renderer) and part 2a (label volume, per-structure show/hide/isolate/tint) are merged and live; part 2b (picking, ambient occlusion, mesh fallback) next in a new session. Read this file first;
+Last updated 3 December 2026, WP0 and WP1 finished (merged to `main`), WP2 part 1 (surgical view as its own entry, colour renderer) part 2a (label volume, per-structure show/hide/isolate/tint) and part 2b (picking with its own card, crevice shading, refined still picture, labels filled within 1 mm) are merged and live; next: device checks and the next work package of the Phase 2B plan, in a new session. Read this file first;
 it replaces re-reading the long earlier conversations. Update the "State" and "Next step"
 sections at the end of every session.
 
@@ -104,7 +104,7 @@ cd DATA_PIPELINE && pip install -e ".[dev]" && python -m pytest -q
 - The shell cannot reach github.io. Check the live site with Claude in Chrome; the app shows an
   update banner («حدّث الآن») that must be clicked to load the new build. Restore any setting
   you change in his browser.
-- At last count: 94 pipeline tests, 100 unit tests, and the e2e suites all pass.
+- At last count: 101 pipeline tests, 121 unit tests, 36 e2e tests, all pass.
 
 ## Dev data for checking a rule on real specimens
 
@@ -150,7 +150,7 @@ Use `DATA_PIPELINE/devtools/devdata.py` (docstring shows how). New extracts: cop
    surgeon position, microscope working distance and magnifications, landmarks per station,
    VES 3.5 installed on a Windows PC for the comparison, raters, stereo hardware.
 
-## Next step: Phase 2B, WP2 part 2b (picking and finishing the renderer; start in a NEW session)
+## Next step: Phase 2B after WP2 (device checks, then the next work package; start in a NEW session)
 
 WP2 part 1 is merged (PRs #2 and the polish PR) and live. Verified live on 28 Nov in his Chrome (Windows PC, DPR 1.25): the surgical
 screen opens ZETA at 0.15 mm, canvas 1440x408, no errors, the HUD reads 60 frames per second at render scale 1 (vsync cap); the
@@ -190,12 +190,30 @@ Done in part 2a (merged as PR #4, deployed and checked live on ZETA in his Chrom
 - Known limits: hiding bone exposes inner structures whose lighting comes from CBCT gradients (weak); no true occlusion yet; the list shows
   structure names from the manifest and has no search.
 
-Not done (WP2 part 2b, in this order):
-1. **Picking**: ray cast to the first opaque, visible, labelled voxel; must agree with the meshes within 0.2 mm; a card for the picked
-   structure built for the surgical screen (names, group, no shared component with the viewer's list).
-2. Ambient occlusion and progressive refinement; fallback to meshes when WebGL2 or the texture size is not available (today a message).
-3. Check on his phone and iPad and the other five specimens (the manifests have the same shape); read the fps the HUD shows.
-4. Bern labels if Bern gets colour.
+Done in part 2b (PRs #6, #7 and the label-fill PR, 2 to 3 Dec; checked live on ZETA in his Chrome):
+- **Picking** (`surgical/pick.ts`): click or tap (press under 5 px and 500 ms; small jitter no longer turns the view) marches the
+  ray on the CPU with the shader's rules (cut, trilinear opacity > 0.5, hidden structures passed through, bisection to the
+  crossing); unit test: meets a ball's surface within 0.2 mm from 40 directions at 0.15 and 0.2 mm. The label is read half a step
+  inside the surface; if none, the nearest visible label within 1 mm is used and the card says how far (`LABEL_NEAR_MM`).
+- **Card** (`SurgicalCard.tsx`, surgical screen only): name, Latin, group, hide, only this, close; the picked structure is tinted
+  at 0.7 (`PICK_STRENGTH`). A click on the background clears it.
+- **Ambient occlusion** in the shader at the opaque hit (6 directions x 0.6 and 1.6 mm, hidden structures count as empty), switch
+  «تظليل التجاويف» (`surgical-ao`, default on). **Refined still picture**: 250 ms after the last change the view is drawn once at
+  the full start scale with half the ray step (not counted in the fps).
+- **Texture limit**: `chooseTier(..., maxTextureSide)` skips tiers larger than `MAX_3D_TEXTURE_SIZE` and the screen says so when
+  none fits. A mesh fallback without WebGL2 is not possible: Three.js 0.187 itself needs WebGL2, so the viewer would not run either.
+- **Measured on ZETA (live, 2 Dec)**: 21 percent of opaque colour voxels had no label (half within 0.25 mm of one, most within
+  1 mm; mean colour bone-like), so a first click said "unlabelled" and hiding the bone left a ghost shell. Fix: `labelvol.fill`
+  gives unlabelled voxels within 1 mm (6-connected steps) the neighbouring structure's value, air spaces (`system:
+  air_spaces`) do not spread, labelled voxels never change; manifest `filled_mm`, `not_spread`. 33 s and 1.3 GB on a
+  THETA-sized grid. The browser also crops the label volume to the colour box before upload (`cropLabels`; ZETA's full label
+  grid would be a 176 MB texture).
+- Tests: 121 unit, 36 e2e, 101 pipeline.
+
+Not done (next, WP3 or a short 2c):
+1. Check on his phone and iPad and the other five specimens; read the fps the HUD shows (AO adds 12 texture reads per pixel).
+2. Search in the structure list; Bern labels if Bern gets colour.
+3. Reviewer: is "tissue within 1 mm counts with the structure" acceptable for teaching? Is the crevice shading helpful?
 
 ## WP1 result (done 27/28 Nov, one build session after the WP0 session; the user approved the specimen list, the size budget and the montages)
 

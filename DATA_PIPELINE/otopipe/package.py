@@ -77,6 +77,10 @@ def structure_for(ontology: dict, dataset: str, source_label: str, part: str | N
     raise KeyError(f"label {source_label!r}{where} of dataset {dataset!r} is not in the ontology")
 
 
+#: Unlabelled voxels this close to a structure take its label in the surgical view's label volume (labelvol.fill).
+LABEL_FILL_MM = 1.0
+
+
 def build_package(
     out_dir: str | Path,
     specimen_id: str,
@@ -106,6 +110,7 @@ def build_package(
     structures = []
     volume_items: list[labelvol.Item] = []
     schematic: list[str] = []
+    air: set[str] = set()
     for label in labels:
         entry = structure_for(ontology, dataset, label.source_label, label.part)
         limit = float(entry["mesh_error_limit_mm"])
@@ -136,6 +141,8 @@ def build_package(
             schematic.append(entry["id"])
         else:
             volume_items.append(labelvol.Item(entry["id"], label.mask, label.spacing, label.origin))
+            if entry.get("system") == "air_spaces":
+                air.add(entry["id"])
         lod0 = build.lods[0].mesh
         structures.append(
             {
@@ -178,9 +185,13 @@ def build_package(
             # The meshes are still good; the surgical view just cannot hide structures for this specimen.
             print(f"{specimen_id}: warning: no label volume: {e}")
         else:
+            volume, filled = labelvol.fill(volume, air, LABEL_FILL_MM)
+            print(f"{specimen_id}: label volume {volume.dims}, {filled} unlabelled voxels within {LABEL_FILL_MM} mm filled")
             blob = labelvol.encode(volume)
             (out / "labels.u8.gz").write_bytes(blob)
-            volume_block = labelvol.manifest_block(volume, blob, "labels.u8.gz", schematic)
+            volume_block = labelvol.manifest_block(
+                volume, blob, "labels.u8.gz", schematic, filled_mm=LABEL_FILL_MM, not_spread=sorted(air)
+            )
     info = ontology["datasets"][dataset]
     manifest = {
         "schema": MANIFEST_SCHEMA,
