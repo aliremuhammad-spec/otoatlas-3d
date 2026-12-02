@@ -47,9 +47,15 @@ interface Props {
   /** Tells the screen whether the structure labels are loaded, so it can offer the structure list. */
   onLabels: (available: boolean) => void;
   /** The structure picked with a click or tap (its label value, 0 for unlabelled tissue), or null for none. */
-  onPick: (value: number | null) => void;
+  onPick: (pick: Pick | null) => void;
   /** Label value of the picked structure, drawn with a stronger tint. */
   picked: number | null;
+}
+
+/** What a click found: the label value (0 for unlabelled tissue) and how far that label is from the point. */
+export interface Pick {
+  value: number;
+  offsetMm: number;
 }
 
 /** A press that moves less than this (CSS pixels) and is released quickly is a click, not a turn. */
@@ -291,7 +297,7 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
     const box = e.currentTarget.getBoundingClientRect();
     if (box.width <= 0 || box.height <= 0) return;
     const hit = r.pick((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height, optsRef.current.cut);
-    onPickRef.current(hit ? hit.value : null);
+    onPickRef.current(hit ? { value: hit.value, offsetMm: hit.labelOffsetMm } : null);
   }, []);
   useEffect(() => {
     const canvas = canvasRef.current;

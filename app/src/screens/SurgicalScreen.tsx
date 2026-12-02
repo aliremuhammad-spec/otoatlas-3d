@@ -6,7 +6,7 @@ import { listColourSpecimens, type ColourSpecimen } from '../surgical/loadColour
 import { isolate, type StructureState } from '../surgical/lut';
 import { SurgicalCard } from '../surgical/SurgicalCard';
 import { SurgicalStructures } from '../surgical/SurgicalStructures';
-import { SurgicalView } from '../surgical/SurgicalView';
+import { SurgicalView, type Pick } from '../surgical/SurgicalView';
 import type { Quality } from '../surgical/tier';
 
 interface Props {
@@ -28,7 +28,7 @@ export function SurgicalScreen({ onBack }: Props) {
   const [structureState, setStructureState] = useState<StructureState>({ hidden: new Set(), tinted: false });
   const [labelsReady, setLabelsReady] = useState(false);
   /** Label value picked in the picture (0 = unlabelled tissue), or null when nothing is picked. */
-  const [picked, setPicked] = useState<number | null>(null);
+  const [picked, setPicked] = useState<Pick | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -137,13 +137,14 @@ export function SurgicalScreen({ onBack }: Props) {
               structures={structureState}
               onLabels={setLabelsReady}
               onPick={setPicked}
-              picked={picked}
+              picked={picked?.value ?? null}
             />
             {labelsReady && specimen.structures.length > 0 && (
               <div className="surgical__side">
                 {picked !== null ? (
                   <SurgicalCard
-                    structure={specimen.structures.find((s) => s.value === picked) ?? null}
+                    structure={specimen.structures.find((s) => s.value === picked.value) ?? null}
+                    offsetMm={picked.offsetMm}
                     onHide={(id) => {
                       setStructureState((st) => ({ ...st, hidden: new Set([...st.hidden, id]) }));
                       setPicked(null);
