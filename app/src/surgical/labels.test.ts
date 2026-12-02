@@ -27,6 +27,7 @@ describe('loadLabelVolume', () => {
     serve(gz);
     const out = await loadLabelVolume('SPEC', block(gz.length, [2, 3, 4]), undefined, 'https://x/content');
     expect(Array.from(out.data)).toEqual(Array.from(raw));
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe(`https://x/content/SPEC/labels.u8.gz?v=${gz.length}`);
     expect(out.dims).toEqual([2, 3, 4]);
     expect(out.spacingMm).toBe(0.125);
   });
