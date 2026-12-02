@@ -23,6 +23,11 @@ describe('style table', () => {
     expect(lut[4]).toBe(255); // a neighbour is untouched
   });
 
+  it('lets one structure be tinted more strongly', () => {
+    const lut = buildLut([{ value: 4, visible: true, tint: 0xffffff, strength: 0.7 }]);
+    expect(lut[4 * 4 + 1]).toBe(179);
+  });
+
   it('ignores values it cannot hold', () => {
     const lut = buildLut([{ value: 0, visible: false, tint: null }, { value: 256, visible: false, tint: null }]);
     expect(lut[0]).toBe(255);

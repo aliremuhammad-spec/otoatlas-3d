@@ -31,8 +31,15 @@ function onSiteTiers(colour: ManifestColour): readonly ManifestColourVolume[] {
  * The 0.1 mm tier is never chosen here. "fine" picks 0.15 mm and "standard" 0.2 mm whatever the device.
  * A specimen that lacks the wanted tier gets the nearest one it has.
  */
-export function chooseTier(colour: ManifestColour, device: DeviceProfile, quality: Quality = 'auto'): TierChoice | null {
-  const tiers = onSiteTiers(colour);
+export function chooseTier(
+  colour: ManifestColour,
+  device: DeviceProfile,
+  quality: Quality = 'auto',
+  maxTextureSide = Infinity,
+): TierChoice | null {
+  // A tier larger than the device's 3D texture limit cannot be drawn: fall back to a coarser one, never to nothing
+  // while a coarser one fits.
+  const tiers = onSiteTiers(colour).filter((t) => Math.max(...t.dims) <= maxTextureSide);
   if (tiers.length === 0) return null;
   const want = quality === 'fine' ? 0.15 : quality === 'standard' ? 0.2 : isPhone(device) ? 0.2 : 0.15;
   const best = tiers.reduce((a, t) => (Math.abs(t.spacingMm - want) < Math.abs(a.spacingMm - want) ? t : a));

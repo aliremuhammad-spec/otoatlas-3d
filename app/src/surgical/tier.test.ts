@@ -53,6 +53,15 @@ describe('tier choice', () => {
     expect(chooseTier({ ...colour, tiers: [volume(0.1, false)] }, computer)).toBeNull();
   });
 
+  it('steps down to a coarser tier when the finer one is larger than the texture limit', () => {
+    const big = { ...volume(0.15, true), dims: [400, 300, 300] as const };
+    const small = { ...volume(0.2, true), dims: [300, 220, 220] as const };
+    const c = { ...colour, tiers: [big, small] };
+    expect(chooseTier(c, computer, 'auto', 2048)?.volume.spacingMm).toBe(0.15);
+    expect(chooseTier(c, computer, 'fine', 350)?.volume.spacingMm).toBe(0.2);
+    expect(chooseTier(c, computer, 'auto', 256)).toBeNull();
+  });
+
   it('lets the user force a tier and falls back to the nearest one the specimen has', () => {
     expect(chooseTier(colour, phone, 'fine')?.volume.spacingMm).toBe(0.15);
     expect(chooseTier(colour, computer, 'standard')?.volume.spacingMm).toBe(0.2);

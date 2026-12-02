@@ -1112,11 +1112,6 @@ button.link {
   margin: 0;
   min-block-size: 24rem;
 }
-.surgical__body > .surgical__structures {
-  margin: 0;
-  overflow: auto;
-  max-block-size: 70vh;
-}
 .surgical__body .surgical__structures ul {
   max-height: none;
 }
@@ -1127,4 +1122,40 @@ button.link {
   .surgical__body > .surgical__stage {
     min-block-size: 55vh;
   }
+}
+.surgical__side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-block-size: 0;
+  max-block-size: 75vh;
+  overflow: auto;
+}
+.surgical__side > .surgical__structures {
+  margin: 0;
+}
+.surgical__card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+}
+.surgical__card header {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.surgical__card h2 {
+  flex: 1 1 auto;
+  font-size: 1.05rem;
+  margin: 0;
+}
+.surgical__card-latin {
+  font-style: italic;
+  margin: 0.2rem 0;
+}
+.surgical__card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.4rem 0;
 }

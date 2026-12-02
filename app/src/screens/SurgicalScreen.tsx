@@ -3,7 +3,8 @@ import { Disclaimer } from '../components/Disclaimer';
 import { SupervisionCredit } from '../components/SupervisionCredit';
 import { useI18n } from '../i18n/I18nProvider';
 import { listColourSpecimens, type ColourSpecimen } from '../surgical/loadColour';
-import type { StructureState } from '../surgical/lut';
+import { isolate, type StructureState } from '../surgical/lut';
+import { SurgicalCard } from '../surgical/SurgicalCard';
 import { SurgicalStructures } from '../surgical/SurgicalStructures';
 import { SurgicalView } from '../surgical/SurgicalView';
 import type { Quality } from '../surgical/tier';
@@ -23,8 +24,11 @@ export function SurgicalScreen({ onBack }: Props) {
   const [quality, setQuality] = useState<Quality>('auto');
   const [translucent, setTranslucent] = useState(false);
   const [cut, setCut] = useState(0);
+  const [ao, setAo] = useState(true);
   const [structureState, setStructureState] = useState<StructureState>({ hidden: new Set(), tinted: false });
   const [labelsReady, setLabelsReady] = useState(false);
+  /** Label value picked in the picture (0 = unlabelled tissue), or null when nothing is picked. */
+  const [picked, setPicked] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -57,6 +61,7 @@ export function SurgicalScreen({ onBack }: Props) {
                 setSelected(e.target.value);
                 setStructureState({ hidden: new Set(), tinted: false });
                 setLabelsReady(false);
+                setPicked(null);
               }} data-testid="surgical-specimen-select">
               {specimens.map((s) => (
                 <option key={s.path} value={s.path}>
@@ -114,6 +119,12 @@ export function SurgicalScreen({ onBack }: Props) {
                 data-testid="surgical-cut"
               />
             </label>
+            <label className="surgical__check">
+              <span>
+                <input type="checkbox" checked={ao} onChange={(e) => setAo(e.target.checked)} data-testid="surgical-ao" />{' '}
+                {t('surgical.ao')}
+              </span>
+            </label>
           </div>
           <div className="surgical__body">
             <SurgicalView
@@ -122,11 +133,33 @@ export function SurgicalScreen({ onBack }: Props) {
               quality={quality}
               translucent={translucent}
               cut={cut}
+              ao={ao}
               structures={structureState}
               onLabels={setLabelsReady}
+              onPick={setPicked}
+              picked={picked}
             />
             {labelsReady && specimen.structures.length > 0 && (
-              <SurgicalStructures structures={specimen.structures} state={structureState} onChange={setStructureState} />
+              <div className="surgical__side">
+                {picked !== null ? (
+                  <SurgicalCard
+                    structure={specimen.structures.find((s) => s.value === picked) ?? null}
+                    onHide={(id) => {
+                      setStructureState((st) => ({ ...st, hidden: new Set([...st.hidden, id]) }));
+                      setPicked(null);
+                    }}
+                    onIsolate={(id) =>
+                      setStructureState((st) => ({ ...st, hidden: isolate(specimen.structures.map((s) => s.id), id) }))
+                    }
+                    onClose={() => setPicked(null)}
+                  />
+                ) : (
+                  <p className="note" data-testid="surgical-pick-hint">
+                    {t('surgical.pick.hint')}
+                  </p>
+                )}
+                <SurgicalStructures structures={specimen.structures} state={structureState} onChange={setStructureState} />
+              </div>
             )}
           </div>
           {specimen.draft && <p className="note">{t('surgical.draft')}</p>}
