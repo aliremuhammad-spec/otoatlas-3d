@@ -6,6 +6,7 @@
  * small style table (`lut.ts`).
  */
 import { LUT_ROWS, LUT_WIDTH, buildLut } from './lut';
+import { pickAlongRay, rayDirection, type PickHit } from './pick';
 
 export class NoWebGL2Error extends Error {
   constructor() {
@@ -39,6 +40,10 @@ export interface RenderOptions {
   cut: number;
   /** Fraction of the device pixels used on each side. */
   renderScale: number;
+  /** Darken surfaces in crevices and under overhangs (ambient occlusion), opaque mode only. */
+  ao: boolean;
+  /** Ray step as a fraction of the voxel size; 1 while moving, smaller for the refined still picture. */
+  stepFactor?: number | undefined;
 }
 
 const VS = `#version 300 es
@@ -48,9 +53,34 @@ const FS = `#version 300 es
 precision highp float; precision highp sampler3D;
 uniform sampler3D uCol; uniform sampler3D uNrm; uniform sampler3D uOcc; uniform sampler3D uLab; uniform sampler2D uLut;
 uniform vec3 uBoxMin, uBoxSize, uNMin, uNSize, uCam, uLMin, uLSize; uniform float uHasLab;
-uniform mat4 uInvVP; uniform vec2 uRes; uniform float uStep, uMode, uCut;
+uniform mat4 uInvVP; uniform vec2 uRes; uniform float uStep, uMode, uCut, uAO;
 out vec4 o;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+// Opacity a ray would meet at q, counting hidden structures as empty.
+float visA(vec3 q) {
+  vec4 c = texture(uCol, (q - uBoxMin) / uBoxSize);
+  if (c.a < 0.04) return 0.0;
+  if (uHasLab > 0.5) {
+    vec3 lw = (q - uLMin) / uLSize;
+    if (all(greaterThanEqual(lw, vec3(0.0))) && all(lessThan(lw, vec3(1.0)))) {
+      int lab = int(texture(uLab, lw).r * 255.0 + 0.5);
+      if (texelFetch(uLut, ivec2(lab, 0), 0).r < 0.5) return 0.0;
+    }
+  }
+  return smoothstep(0.3, 0.7, c.a);
+}
+// Ambient occlusion at a surface point: how much tissue fills a cone of six directions around 'up', at 0.6 and 1.6 mm.
+float occlusion(vec3 p, vec3 up) {
+  vec3 a = normalize(abs(up.x) < 0.9 ? cross(up, vec3(1.0, 0.0, 0.0)) : cross(up, vec3(0.0, 1.0, 0.0)));
+  vec3 b = cross(up, a);
+  float occ = 0.0;
+  for (int k = 0; k < 6; k++) {
+    float ang = float(k) * 1.0471976;
+    vec3 dir = normalize(up + 0.8 * (cos(ang) * a + sin(ang) * b));
+    occ += visA(p + dir * 0.6) * 0.6 + visA(p + dir * 1.6) * 0.4;
+  }
+  return occ / 6.0;
+}
 void main() {
   vec2 ndc = gl_FragCoord.xy / uRes * 2.0 - 1.0;
   vec4 f = uInvVP * vec4(ndc, 1.0, 1.0); vec3 far = f.xyz / f.w;
@@ -84,7 +114,14 @@ void main() {
       float flat_ = clamp(n.a * 4.0, 0.0, 1.0);
       lit = mix(1.0, lit, flat_);
       if (uMode < 0.5) {
-        if (c.a > 0.5) { col = c.rgb * lit; T = 0.0; break; }
+        if (c.a > 0.5) {
+          float ao = 1.0;
+          if (uAO > 0.5) {
+            vec3 Nf = dot(N, d) > 0.0 ? -N : N;
+            ao = 1.0 - 0.65 * occlusion(p, normalize(mix(-d, Nf, flat_)));
+          }
+          col = c.rgb * lit * ao; T = 0.0; break;
+        }
       } else {
         float a = smoothstep(0.3, 0.7, c.a) * (1.0 - exp(-uStep * 30.0));
         col += T * a * c.rgb * lit; T *= 1.0 - a;
@@ -188,9 +225,9 @@ export function buildOccupancy(dims: V3, rgba: Uint8Array): { dims: V3; data: Ui
 
 type UniformName =
   | 'uCol' | 'uNrm' | 'uOcc' | 'uBoxMin' | 'uBoxSize' | 'uNMin' | 'uNSize' | 'uCam'
-  | 'uInvVP' | 'uRes' | 'uStep' | 'uMode' | 'uCut' | 'uLab' | 'uLut' | 'uLMin' | 'uLSize' | 'uHasLab';
+  | 'uInvVP' | 'uRes' | 'uStep' | 'uMode' | 'uCut' | 'uAO' | 'uLab' | 'uLut' | 'uLMin' | 'uLSize' | 'uHasLab';
 const UNIFORMS: readonly UniformName[] = [
-  'uCol', 'uNrm', 'uOcc', 'uBoxMin', 'uBoxSize', 'uNMin', 'uNSize', 'uCam', 'uInvVP', 'uRes', 'uStep', 'uMode', 'uCut',
+  'uCol', 'uNrm', 'uOcc', 'uBoxMin', 'uBoxSize', 'uNMin', 'uNSize', 'uCam', 'uInvVP', 'uRes', 'uStep', 'uMode', 'uCut', 'uAO',
   'uLab', 'uLut', 'uLMin', 'uLSize', 'uHasLab',
 ];
 
@@ -449,11 +486,8 @@ export class VolumeRenderer {
     return [this.canvas.width, this.canvas.height];
   }
 
-  render(opts: RenderOptions): void {
-    if (!this.ready || !this.colour) return;
-    const gl = this.gl;
-    this.resize(opts.renderScale);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+  /** Where the eye is and the inverse view-projection matrix, for the current canvas shape. */
+  private camera(): { eye: V3; invVP: number[] } {
     const { a, b, u } = this.basis;
     const ca = Math.cos(this.pitch);
     const at = (k: 0 | 1 | 2): number =>
@@ -461,11 +495,33 @@ export class VolumeRenderer {
     const eye: V3 = [at(0), at(1), at(2)];
     const P = perspective((35 * Math.PI) / 180, this.canvas.width / this.canvas.height, 1, 600);
     const V = lookAt(eye, this.center, u);
+    return { eye, invVP: invert(mul(P, V)) };
+  }
+
+  /**
+   * The structure under a point of the picture, given as fractions of the canvas (0 to 1 from the top left).
+   * Follows the same rules as the shader, so hidden structures are passed through and the cut is respected.
+   */
+  pick(fx: number, fy: number, cut: number): PickHit | null {
+    if (!this.colour) return null;
+    const { eye, invVP } = this.camera();
+    const dir = rayDirection(invVP, eye, fx * 2 - 1, 1 - fy * 2);
+    const lut = this.lut;
+    return pickAlongRay(eye, dir, this.colour, this.labels, (v) => (lut[v * 4] ?? 255) >= 128, cut);
+  }
+
+  render(opts: RenderOptions): void {
+    if (!this.ready || !this.colour) return;
+    const gl = this.gl;
+    this.resize(opts.renderScale);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    const { eye, invVP } = this.camera();
     gl.useProgram(this.prog);
-    gl.uniformMatrix4fv(this.u.uInvVP, false, invert(mul(P, V)));
+    gl.uniformMatrix4fv(this.u.uInvVP, false, invVP);
     gl.uniform3fv(this.u.uCam, eye);
     gl.uniform2f(this.u.uRes, this.canvas.width, this.canvas.height);
-    gl.uniform1f(this.u.uStep, this.colour.spacingMm);
+    gl.uniform1f(this.u.uStep, this.colour.spacingMm * Math.max(0.25, Math.min(1, opts.stepFactor ?? 1)));
+    gl.uniform1f(this.u.uAO, opts.ao && !opts.translucent ? 1 : 0);
     gl.uniform1f(this.u.uMode, opts.translucent ? 1 : 0);
     gl.uniform1f(this.u.uCut, Math.max(0, Math.min(0.8, opts.cut)));
     for (const [unit, t] of [[0, this.tex.col], [1, this.tex.nrm], [2, this.tex.occ], [3, this.tex.lab]] as const) {

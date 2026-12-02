@@ -6,6 +6,8 @@
 export const LUT_WIDTH = 256;
 export const LUT_ROWS = 2;
 export const TINT_STRENGTH = 0.5;
+/** The picked structure is tinted more strongly than the others, so it stands out with or without the tint switch. */
+export const PICK_STRENGTH = 0.7;
 
 export interface StyleInput {
   /** Label value in the volume, 1 to 255. */
@@ -13,6 +15,8 @@ export interface StyleInput {
   visible: boolean;
   /** 0xRRGGBB, or null for the natural colour. */
   tint: number | null;
+  /** How strongly this one is tinted (0 to 1); defaults to the table's strength. */
+  strength?: number | undefined;
 }
 
 export function buildLut(styles: Iterable<StyleInput>, strength = TINT_STRENGTH): Uint8Array {
@@ -23,7 +27,7 @@ export function buildLut(styles: Iterable<StyleInput>, strength = TINT_STRENGTH)
     if (!Number.isInteger(s.value) || s.value < 1 || s.value >= LUT_WIDTH) continue;
     lut[s.value * 4] = s.visible ? 255 : 0;
     if (s.tint !== null) {
-      lut[s.value * 4 + 1] = Math.round(Math.max(0, Math.min(1, strength)) * 255);
+      lut[s.value * 4 + 1] = Math.round(Math.max(0, Math.min(1, s.strength ?? strength)) * 255);
       const row1 = (LUT_WIDTH + s.value) * 4;
       lut[row1] = (s.tint >> 16) & 255;
       lut[row1 + 1] = (s.tint >> 8) & 255;

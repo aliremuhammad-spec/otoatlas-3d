@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nProvider';
 import { loadColourVolume, loadLabelVolume, type ColourSpecimen } from './loadColour';
-import { buildLut, type StructureState } from './lut';
+import { PICK_STRENGTH, buildLut, type StructureState } from './lut';
 import { chooseTier, adaptScale, type DeviceProfile, type Quality } from './tier';
 import { NoWebGL2Error, VolumeRenderer } from './VolumeRenderer';
 
@@ -15,7 +15,11 @@ type Phase =
   | { kind: 'loading'; step: number; fraction: number }
   | { kind: 'ready' }
   | { kind: 'error' }
-  | { kind: 'nowebgl' };
+  | { kind: 'nowebgl' }
+  | { kind: 'toolarge' };
+
+/** How long the view must be still before the refined picture is drawn. */
+const REFINE_AFTER_MS = 250;
 
 type StepKey =
   | 'surgical.step.lighting'
@@ -36,14 +40,24 @@ interface Props {
   quality: Quality;
   translucent: boolean;
   cut: number;
+  /** Ambient occlusion on or off. */
+  ao: boolean;
   /** Which structures are hidden or tinted; used when the specimen has a label volume. */
   structures: StructureState;
   /** Tells the screen whether the structure labels are loaded, so it can offer the structure list. */
   onLabels: (available: boolean) => void;
+  /** The structure picked with a click or tap (its label value, 0 for unlabelled tissue), or null for none. */
+  onPick: (value: number | null) => void;
+  /** Label value of the picked structure, drawn with a stronger tint. */
+  picked: number | null;
 }
 
+/** A press that moves less than this (CSS pixels) and is released quickly is a click, not a turn. */
+const CLICK_SLOP_PX = 5;
+const CLICK_MS = 500;
+
 /** The picture of one specimen: owns the canvas, the renderer, loading and the pointer controls. */
-export function SurgicalView({ specimen, quality, translucent, cut, structures, onLabels }: Props) {
+export function SurgicalView({ specimen, quality, translucent, cut, ao, structures, onLabels, onPick, picked }: Props) {
   const { t } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<VolumeRenderer | null>(null);
@@ -55,17 +69,21 @@ export function SurgicalView({ specimen, quality, translucent, cut, structures, 
   const labelsFor = useRef<string | null>(null);
   const onLabelsRef = useRef(onLabels);
   onLabelsRef.current = onLabels;
+  const onPickRef = useRef(onPick);
+  onPickRef.current = onPick;
   const dirty = useRef(true);
   const scaleRef = useRef(1);
   const ceilingRef = useRef(1);
-  const optsRef = useRef({ translucent, cut });
-  const tier = chooseTier(specimen.colour, deviceProfile(), quality);
+  const optsRef = useRef({ translucent, cut, ao });
+  /** Largest 3D texture side of this device; null until the renderer exists. */
+  const [maxSide, setMaxSide] = useState<number | null>(null);
+  const tier = chooseTier(specimen.colour, deviceProfile(), quality, maxSide ?? Infinity);
   const tierMm = tier?.volume.spacingMm ?? null;
 
   useEffect(() => {
-    optsRef.current = { translucent, cut };
+    optsRef.current = { translucent, cut, ao };
     dirty.current = true;
-  }, [translucent, cut]);
+  }, [translucent, cut, ao]);
 
   // One renderer for the lifetime of this view.
   useEffect(() => {
@@ -79,6 +97,7 @@ export function SurgicalView({ specimen, quality, translucent, cut, structures, 
       return undefined;
     }
     rendererRef.current = renderer;
+    setMaxSide(renderer.maxTextureSize);
     renderer.onContextChange = (lost) => {
       if (!lost) dirty.current = true;
     };
@@ -89,15 +108,25 @@ export function SurgicalView({ specimen, quality, translucent, cut, structures, 
     let last = 0;
     let frames = 0;
     let acc = 0;
+    let lastDraw = 0;
+    let refined = true;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
       if (!dirty.current || !renderer.ready) {
         last = 0;
         frames = 0;
         acc = 0;
+        // Progressive refinement: once the view has been still for a moment, draw it once more at full
+        // scale with half the ray step. Not counted in the frame rate.
+        if (renderer.ready && !refined && now - lastDraw > REFINE_AFTER_MS) {
+          refined = true;
+          renderer.render({ ...optsRef.current, renderScale: ceilingRef.current, stepFactor: 0.5 });
+        }
         return;
       }
       dirty.current = false;
+      refined = false;
+      lastDraw = now;
       renderer.render({ ...optsRef.current, renderScale: scaleRef.current });
       if (last > 0 && now - last < 100) {
         frames += 1;
@@ -131,7 +160,11 @@ export function SurgicalView({ specimen, quality, translucent, cut, structures, 
   // Load lighting data once per specimen, then the colour tier.
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer || !tier) return undefined;
+    if (!renderer || maxSide === null) return undefined;
+    if (!tier) {
+      setPhase({ kind: 'toolarge' });
+      return undefined;
+    }
     let cancelled = false;
     const run = async () => {
       if (normalsFor.current !== specimen.path) {
@@ -194,7 +227,7 @@ export function SurgicalView({ specimen, quality, translucent, cut, structures, 
     };
     // `tier` is derived from the specimen and quality; its spacing identifies it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [specimen, tierMm, attempt]);
+  }, [specimen, tierMm, attempt, maxSide]);
 
   // The structure list drives the style table.
   useEffect(() => {
@@ -205,16 +238,18 @@ export function SurgicalView({ specimen, quality, translucent, cut, structures, 
         specimen.structures.map((st) => ({
           value: st.value,
           visible: !structures.hidden.has(st.id),
-          tint: structures.tinted ? st.color : null,
+          tint: structures.tinted || st.value === picked ? st.color : null,
+          strength: st.value === picked ? PICK_STRENGTH : undefined,
         })),
       ),
     );
     dirty.current = true;
-  }, [structures, specimen, phase.kind]);
+  }, [structures, specimen, phase.kind, picked]);
 
   // Pointer controls: one pointer turns, two pinch.
   const pointers = useRef(new Map<number, [number, number]>());
   const pinch = useRef(0);
+  const press = useRef<{ x: number; y: number; at: number; moved: number } | null>(null);
   const spread = () => {
     const [a, b] = [...pointers.current.values()];
     return a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : 0;
@@ -226,13 +261,18 @@ export function SurgicalView({ specimen, quality, translucent, cut, structures, 
       // Capture is a convenience; turning must keep working without it.
     }
     pointers.current.set(e.pointerId, [e.clientX, e.clientY]);
+    press.current = pointers.current.size === 1 ? { x: e.clientX, y: e.clientY, at: performance.now(), moved: 0 } : null;
     if (pointers.current.size === 2) pinch.current = spread();
   }, []);
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const prev = pointers.current.get(e.pointerId);
     const r = rendererRef.current;
     if (!prev || !r) return;
-    if (pointers.current.size === 1) r.rotate(e.clientX - prev[0], e.clientY - prev[1]);
+    if (press.current) press.current.moved = Math.max(press.current.moved, Math.hypot(e.clientX - press.current.x, e.clientY - press.current.y));
+    // Small jitter while pressing is not a turn: it would make every tap move the view.
+    if (pointers.current.size === 1 && (!press.current || press.current.moved >= CLICK_SLOP_PX)) {
+      r.rotate(e.clientX - prev[0], e.clientY - prev[1]);
+    }
     pointers.current.set(e.pointerId, [e.clientX, e.clientY]);
     if (pointers.current.size === 2) {
       const d = spread();
@@ -243,6 +283,15 @@ export function SurgicalView({ specimen, quality, translucent, cut, structures, 
   }, []);
   const onPointerEnd = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     pointers.current.delete(e.pointerId);
+    const p = press.current;
+    press.current = null;
+    const r = rendererRef.current;
+    if (e.type !== 'pointerup' || !p || !r?.ready) return;
+    if (p.moved >= CLICK_SLOP_PX || performance.now() - p.at > CLICK_MS) return;
+    const box = e.currentTarget.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0) return;
+    const hit = r.pick((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height, optsRef.current.cut);
+    onPickRef.current(hit ? hit.value : null);
   }, []);
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -288,6 +337,11 @@ export function SurgicalView({ specimen, quality, translucent, cut, structures, 
           <button type="button" className="primary" onClick={() => setAttempt((n) => n + 1)}>
             {t('surgical.retry')}
           </button>
+        </div>
+      )}
+      {phase.kind === 'toolarge' && (
+        <div className="surgical__overlay" role="alert" data-testid="surgical-toolarge">
+          <p>{t('surgical.tooLarge')}</p>
         </div>
       )}
       {phase.kind === 'nowebgl' && (
