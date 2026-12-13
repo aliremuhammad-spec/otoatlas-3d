@@ -6,7 +6,8 @@ import { listColourSpecimens, type ColourSpecimen } from '../surgical/loadColour
 import { isolate, type StructureState } from '../surgical/lut';
 import { SurgicalCard } from '../surgical/SurgicalCard';
 import { SurgicalStructures } from '../surgical/SurgicalStructures';
-import { SurgicalView, type Pick } from '../surgical/SurgicalView';
+import { SurgicalView, type Pick, type ViewMode } from '../surgical/SurgicalView';
+import { APPROACHES, MAGNIFICATIONS, clampStep, openingState, type Approach, type MicroscopeState } from '../surgical/microscope';
 import type { Quality } from '../surgical/tier';
 
 interface Props {
@@ -29,6 +30,8 @@ export function SurgicalScreen({ onBack }: Props) {
   const [labelsReady, setLabelsReady] = useState(false);
   /** Label value picked in the picture (0 = unlabelled tissue), or null when nothing is picked. */
   const [picked, setPicked] = useState<Pick | null>(null);
+  const [view, setView] = useState<ViewMode>('free');
+  const [scope, setScope] = useState<MicroscopeState>(() => openingState('transcanal'));
 
   useEffect(() => {
     let cancelled = false;
@@ -62,6 +65,7 @@ export function SurgicalScreen({ onBack }: Props) {
                 setStructureState({ hidden: new Set(), tinted: false });
                 setLabelsReady(false);
                 setPicked(null);
+                setScope((s) => openingState(s.approach));
               }} data-testid="surgical-specimen-select">
               {specimens.map((s) => (
                 <option key={s.path} value={s.path}>
@@ -88,6 +92,55 @@ export function SurgicalScreen({ onBack }: Props) {
       {specimen && (
         <>
           <div className="surgical__controls" role="group" aria-label={t('surgical.controls')}>
+            <label>
+              <span>{t('surgical.view')}</span>
+              <select value={view} onChange={(e) => setView(e.target.value as ViewMode)} data-testid="surgical-view">
+                <option value="free">{t('surgical.view.free')}</option>
+                <option value="microscope">{t('surgical.view.microscope')}</option>
+              </select>
+            </label>
+            {view === 'microscope' && (
+              <>
+                <label>
+                  <span>{t('surgical.scope.approach')}</span>
+                  <select
+                    value={scope.approach}
+                    onChange={(e) => setScope(openingState(e.target.value as Approach))}
+                    data-testid="surgical-approach"
+                  >
+                    {APPROACHES.map((a) => (
+                      <option key={a} value={a}>
+                        {t(`surgical.scope.approach.${a}`)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <span className="surgical__mag" role="group" aria-label={t('surgical.scope.magnification')}>
+                  <button
+                    type="button"
+                    onClick={() => setScope((s) => ({ ...s, step: clampStep(s.step - 1) }))}
+                    disabled={scope.step <= 0}
+                    aria-label={t('surgical.scope.zoomOut')}
+                    data-testid="surgical-mag-down"
+                  >
+                    −
+                  </button>
+                  <output data-testid="surgical-mag">{MAGNIFICATIONS[clampStep(scope.step)]}×</output>
+                  <button
+                    type="button"
+                    onClick={() => setScope((s) => ({ ...s, step: clampStep(s.step + 1) }))}
+                    disabled={scope.step >= MAGNIFICATIONS.length - 1}
+                    aria-label={t('surgical.scope.zoomIn')}
+                    data-testid="surgical-mag-up"
+                  >
+                    +
+                  </button>
+                </span>
+                <button type="button" onClick={() => setScope((s) => openingState(s.approach))} data-testid="surgical-scope-reset">
+                  {t('surgical.scope.reset')}
+                </button>
+              </>
+            )}
             <label>
               <span>{t('surgical.mode')}</span>
               <select
@@ -138,6 +191,9 @@ export function SurgicalScreen({ onBack }: Props) {
               onLabels={setLabelsReady}
               onPick={setPicked}
               picked={picked?.value ?? null}
+              view={view}
+              scope={scope}
+              onScope={setScope}
             />
             {labelsReady && specimen.structures.length > 0 && (
               <div className="surgical__side">

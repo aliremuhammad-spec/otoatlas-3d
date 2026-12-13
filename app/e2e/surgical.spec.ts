@@ -43,6 +43,34 @@ async function pixelAt(page: Page, png: Buffer, fx: number, fy: number): Promise
   );
 }
 
+/** Mean absolute difference per channel (0 to 255) between two PNG screenshots; Infinity when their sizes differ. */
+async function meanDiff(page: Page, a: Buffer, b: Buffer): Promise<number> {
+  return page.evaluate(
+    async ({ a64, b64 }) => {
+      const read = async (src: string) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${src}`;
+        await img.decode();
+        const c = document.createElement('canvas');
+        c.width = img.width;
+        c.height = img.height;
+        const ctx = c.getContext('2d');
+        if (!ctx) throw new Error('no 2d canvas');
+        ctx.drawImage(img, 0, 0);
+        return ctx.getImageData(0, 0, img.width, img.height);
+      };
+      const [x, y] = [await read(a64), await read(b64)];
+      if (x.width !== y.width || x.height !== y.height) return Infinity;
+      let sum = 0;
+      for (let i = 0; i < x.data.length; i += 4) {
+        for (let k = 0; k < 3; k++) sum += Math.abs((x.data[i + k] ?? 0) - (y.data[i + k] ?? 0));
+      }
+      return sum / ((x.data.length / 4) * 3);
+    },
+    { a64: a.toString('base64'), b64: b.toString('base64') },
+  );
+}
+
 /** Fraction of a PNG screenshot's pixels that are tissue (brighter than the dark background). */
 async function tissueShare(page: Page, png: Buffer): Promise<number> {
   return page.evaluate(async (b64) => {
@@ -216,6 +244,94 @@ test.describe('surgical view', () => {
     await canvas.click({ position: { x: 4, y: 4 } });
     await expect(page.getByTestId('surgical-card')).toHaveCount(0);
     await expect(page.getByTestId('surgical-pick-hint')).toBeVisible();
+  });
+
+  test('looks through the operating microscope: approaches, magnification steps, circular field, markers', async ({ page }) => {
+    await serve(page, 'content-colour');
+    // Give the fixture an anatomical frame of a right ear, so the orientation markers have something to show.
+    await page.route('**/TEST-COLOUR-01/manifest.json', async (route) => {
+      const manifest = JSON.parse(
+        await readFile(path.join(HERE, 'fixtures', 'content-colour', 'TEST-COLOUR-01', 'manifest.json'), 'utf8'),
+      ) as Record<string, unknown>;
+      manifest.anatomical_frame = { lateral: [1, 0, 0], anterior: [0, 1, 0], superior: [0, 0, 1] };
+      await route.fulfill({ body: JSON.stringify(manifest), contentType: 'application/json' });
+    });
+    await page.goto('/');
+    await page.getByTestId('open-surgical').click({ timeout: 8000 });
+    const stage = page.getByTestId('surgical-stage');
+    await expect(stage).toHaveAttribute('data-phase', 'ready', { timeout: 30_000 });
+    await expect(page.getByTestId('surgical-view')).toHaveValue('free');
+    await expect(page.getByTestId('surgical-markers')).toHaveCount(0);
+
+    await page.getByTestId('surgical-view').selectOption('microscope');
+    const status = page.getByTestId('surgical-scope-status');
+    await expect(status).toContainText('10× · field 20 mm · working distance 250 mm');
+    await expect(page.getByTestId('surgical-mag')).toHaveText('10×');
+    // The fixture has neither canal nor membrane: the axis falls back to lateral and says so.
+    await expect(page.getByTestId('surgical-hud')).toContainText('lacks the structures');
+
+    // Markers on the rim: superior at the top, anterior to the right for a right ear.
+    const canvas = page.getByTestId('surgical-canvas');
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error('no canvas box');
+    const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const middle = async (id: string) => {
+      const b = await page.getByTestId(id).boundingBox();
+      if (!b) throw new Error(`no box for ${id}`);
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    };
+    expect((await middle('surgical-marker-superior')).y).toBeLessThan(centre.y - 20);
+    expect((await middle('surgical-marker-inferior')).y).toBeGreaterThan(centre.y + 20);
+    expect((await middle('surgical-marker-anterior')).x).toBeGreaterThan(centre.x + 20);
+    expect((await middle('surgical-marker-posterior')).x).toBeLessThan(centre.x - 20);
+
+    // The circular field: black outside it.
+    await page.waitForTimeout(400);
+    const opening = await canvas.screenshot();
+    const corner = await pixelAt(page, opening, 0.01, 0.02);
+    expect(Math.max(...corner)).toBeLessThan(12);
+
+    // Magnification moves in steps, from the buttons and the wheel, and stops at the last step.
+    await page.getByTestId('surgical-mag-up').click();
+    await expect(page.getByTestId('surgical-mag')).toHaveText('16×');
+    await page.waitForTimeout(400);
+    expect(Buffer.compare(opening, await canvas.screenshot())).not.toBe(0);
+    await page.mouse.move(centre.x, centre.y);
+    await page.mouse.wheel(0, -150);
+    await expect(page.getByTestId('surgical-mag')).toHaveText('25×');
+    await expect(page.getByTestId('surgical-mag-up')).toBeDisabled();
+
+    // A drag tilts the microscope; the opening view brings the first picture back (the still picture is redrawn at
+    // full scale, so only rounding may differ).
+    await page.mouse.move(centre.x, centre.y);
+    await page.mouse.down();
+    await page.mouse.move(centre.x + 60, centre.y + 30, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    const tilted = await canvas.screenshot();
+    await page.getByTestId('surgical-scope-reset').click();
+    await expect(page.getByTestId('surgical-mag')).toHaveText('10×');
+    await page.waitForTimeout(600);
+    const back = await canvas.screenshot();
+    const fromTilted = await meanDiff(page, tilted, back);
+    const fromOpening = await meanDiff(page, opening, back);
+    expect(fromTilted).toBeGreaterThan(1);
+    expect(fromOpening).toBeLessThan(fromTilted / 4);
+
+    // Picking works inside the field; a click outside it picks nothing.
+    await canvas.click({ position: { x: box.width / 2, y: box.height / 2 } });
+    await expect(page.getByTestId('surgical-card-name')).toHaveText('Malleus');
+    await canvas.click({ position: { x: 3, y: 3 } });
+    await expect(page.getByTestId('surgical-card')).toHaveCount(0);
+
+    // The postauricular approach opens at its own magnification.
+    await page.getByTestId('surgical-approach').selectOption('postauricular');
+    await expect(page.getByTestId('surgical-mag')).toHaveText('6×');
+
+    // Back to free turning: no field, no markers.
+    await page.getByTestId('surgical-view').selectOption('free');
+    await expect(page.getByTestId('surgical-markers')).toHaveCount(0);
+    await expect(page.getByTestId('surgical-approach')).toHaveCount(0);
   });
 
   test('is in Arabic, with the credit and the disclaimer', async ({ browser }) => {

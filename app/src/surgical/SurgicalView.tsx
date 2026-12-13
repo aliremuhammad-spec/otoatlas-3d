@@ -1,7 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useI18n } from '../i18n/I18nProvider';
 import { colourBox, cropLabels, loadColourVolume, loadLabelVolume, type ColourSpecimen } from './loadColour';
 import { PICK_STRENGTH, buildLut, type StructureState } from './lut';
+import {
+  MAGNIFICATIONS,
+  WORKING_DISTANCE_MM,
+  clampPan,
+  clampStep,
+  clampTilt,
+  computeApproaches,
+  fieldDiameterMm,
+  microscopeCamera,
+  orientationMarkers,
+  type Approach,
+  type ApproachAxis,
+  type MicroscopeState,
+} from './microscope';
 import { chooseTier, adaptScale, type DeviceProfile, type Quality } from './tier';
 import { NoWebGL2Error, VolumeRenderer } from './VolumeRenderer';
 
@@ -50,7 +64,22 @@ interface Props {
   onPick: (pick: Pick | null) => void;
   /** Label value of the picked structure, drawn with a stronger tint. */
   picked: number | null;
+  /** The free orbit around the specimen, or the operating microscope on an approach axis. */
+  view: ViewMode;
+  /** Where the microscope is; used in the microscope view. */
+  scope: MicroscopeState;
+  /** Gestures move the microscope through this. */
+  onScope: Dispatch<SetStateAction<MicroscopeState>>;
 }
+
+export type ViewMode = 'free' | 'microscope';
+
+/** Tilt per CSS pixel of drag, radians. */
+const TILT_PER_PX = 0.004;
+/** Wheel travel for one magnification step. */
+const WHEEL_PER_STEP = 120;
+/** Pinch spread ratio for one magnification step. */
+const PINCH_PER_STEP = 1.35;
 
 /** What a click found: the label value (0 for unlabelled tissue) and how far that label is from the point. */
 export interface Pick {
@@ -63,7 +92,7 @@ const CLICK_SLOP_PX = 5;
 const CLICK_MS = 500;
 
 /** The picture of one specimen: owns the canvas, the renderer, loading and the pointer controls. */
-export function SurgicalView({ specimen, quality, translucent, cut, ao, structures, onLabels, onPick, picked }: Props) {
+export function SurgicalView({ specimen, quality, translucent, cut, ao, structures, onLabels, onPick, picked, view, scope, onScope }: Props) {
   const { t } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<VolumeRenderer | null>(null);
@@ -81,6 +110,14 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
   const scaleRef = useRef(1);
   const ceilingRef = useRef(1);
   const optsRef = useRef({ translucent, cut, ao });
+  const [axes, setAxes] = useState<Record<Approach, ApproachAxis> | null>(null);
+  const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const onScopeRef = useRef(onScope);
+  onScopeRef.current = onScope;
   /** Largest 3D texture side of this device; null until the renderer exists. */
   const [maxSide, setMaxSide] = useState<number | null>(null);
   const tier = chooseTier(specimen.colour, deviceProfile(), quality, maxSide ?? Infinity);
@@ -107,7 +144,14 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
     renderer.onContextChange = (lost) => {
       if (!lost) dirty.current = true;
     };
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => (dirty.current = true)) : null;
+    const observer =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => {
+            dirty.current = true;
+            setSize({ w: canvas.clientWidth, h: canvas.clientHeight });
+          })
+        : null;
+    setSize({ w: canvas.clientWidth, h: canvas.clientHeight });
     observer?.observe(canvas);
 
     let raf = 0;
@@ -172,6 +216,8 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
       return undefined;
     }
     let cancelled = false;
+    const box = colourBox(specimen.colour);
+    let computedAxes: Record<Approach, ApproachAxis> | null = null;
     const run = async () => {
       if (normalsFor.current !== specimen.path) {
         const normals = specimen.colour.normals;
@@ -196,7 +242,8 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
               !cancelled && setPhase({ kind: 'loading', step: 2, fraction: p.fraction }),
             );
             if (cancelled) return;
-            const box = colourBox(specimen.colour);
+            // The approach axes use the whole label volume: the canal reaches past the colour block.
+            computedAxes = computeApproaches(labels, specimen.structures, specimen.frame, box);
             renderer.setLabels(cropLabels(labels, box.min, box.max));
             labelsFor.current = specimen.path;
           } catch {
@@ -219,6 +266,7 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
       if (Math.max(...colour.dims) > renderer.maxTextureSize) throw new Error('volume larger than the texture limit');
       renderer.setColour(colour);
       if (specimen.frame) renderer.setFrame(specimen.frame.lateral, specimen.frame.superior);
+      setAxes((prev) => computedAxes ?? prev ?? computeApproaches(null, [], specimen.frame, box));
       ceilingRef.current = tier.renderScale;
       scaleRef.current = tier.renderScale;
       setReduced(false);
@@ -253,9 +301,40 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
     dirty.current = true;
   }, [structures, specimen, phase.kind, picked]);
 
-  // Pointer controls: one pointer turns, two pinch.
+  // The microscope view: its camera follows the approach, magnification, tilt and travel.
+  const camera = view === 'microscope' && axes ? microscopeCamera(axes[scope.approach], scope) : null;
+  useEffect(() => {
+    rendererRef.current?.setMicroscope(camera);
+    dirty.current = true;
+    // `camera` is rebuilt from these on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, axes, scope, phase.kind]);
+
+  /** Millimetres of the specimen per CSS pixel at the focus, in the microscope view. */
+  const mmPerPx = useCallback(() => {
+    const c = canvasRef.current;
+    const side = c ? Math.min(c.clientWidth, c.clientHeight) : 0;
+    return side > 0 ? fieldDiameterMm(MAGNIFICATIONS[clampStep(scopeRef.current.step)] ?? 10) / side : 0;
+  }, []);
+  const moveScope = useCallback((dx: number, dy: number, pan: boolean) => {
+    if (pan) {
+      const k = mmPerPx();
+      onScopeRef.current((s) => ({ ...s, pan: clampPan([s.pan[0] - dx * k, s.pan[1] + dy * k]) }));
+    } else {
+      onScopeRef.current((s) => ({ ...s, tilt: clampTilt([s.tilt[0] - dx * TILT_PER_PX, s.tilt[1] + dy * TILT_PER_PX]) }));
+    }
+  }, [mmPerPx]);
+  const stepScope = useCallback((by: number) => onScopeRef.current((s) => ({ ...s, step: clampStep(s.step + by) })), []);
+
+  // Pointer controls: one pointer turns (tilts the microscope), two pinch (magnification) and move (travel).
   const pointers = useRef(new Map<number, [number, number]>());
   const pinch = useRef(0);
+  const pinchBase = useRef(0);
+  const wheelAcc = useRef(0);
+  const centroid = () => {
+    const pts = [...pointers.current.values()];
+    return pts.reduce<[number, number]>((a, p) => [a[0] + p[0] / pts.length, a[1] + p[1] / pts.length], [0, 0]);
+  };
   const press = useRef<{ x: number; y: number; at: number; moved: number } | null>(null);
   const spread = () => {
     const [a, b] = [...pointers.current.values()];
@@ -269,7 +348,10 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
     }
     pointers.current.set(e.pointerId, [e.clientX, e.clientY]);
     press.current = pointers.current.size === 1 ? { x: e.clientX, y: e.clientY, at: performance.now(), moved: 0 } : null;
-    if (pointers.current.size === 2) pinch.current = spread();
+    if (pointers.current.size === 2) {
+      pinch.current = spread();
+      pinchBase.current = pinch.current;
+    }
   }, []);
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const prev = pointers.current.get(e.pointerId);
@@ -277,17 +359,34 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
     if (!prev || !r) return;
     if (press.current) press.current.moved = Math.max(press.current.moved, Math.hypot(e.clientX - press.current.x, e.clientY - press.current.y));
     // Small jitter while pressing is not a turn: it would make every tap move the view.
+    const scopeView = viewRef.current === 'microscope';
     if (pointers.current.size === 1 && (!press.current || press.current.moved >= CLICK_SLOP_PX)) {
-      r.rotate(e.clientX - prev[0], e.clientY - prev[1]);
+      // In the microscope, a right-button or shift drag moves the field; a plain drag tilts the microscope.
+      if (scopeView) moveScope(e.clientX - prev[0], e.clientY - prev[1], (e.buttons & 2) !== 0 || e.shiftKey);
+      else r.rotate(e.clientX - prev[0], e.clientY - prev[1]);
     }
+    const before = pointers.current.size === 2 ? centroid() : null;
     pointers.current.set(e.pointerId, [e.clientX, e.clientY]);
     if (pointers.current.size === 2) {
       const d = spread();
-      if (d > 0 && pinch.current > 0) r.zoom(pinch.current / d);
+      if (scopeView) {
+        // Pinch changes the magnification in steps; moving both fingers moves the field.
+        if (d > 0 && pinchBase.current > 0) {
+          if (d / pinchBase.current > PINCH_PER_STEP) {
+            stepScope(1);
+            pinchBase.current = d;
+          } else if (pinchBase.current / d > PINCH_PER_STEP) {
+            stepScope(-1);
+            pinchBase.current = d;
+          }
+        }
+        const after = centroid();
+        if (before) moveScope(after[0] - before[0], after[1] - before[1], true);
+      } else if (d > 0 && pinch.current > 0) r.zoom(pinch.current / d);
       pinch.current = d;
     }
     dirty.current = true;
-  }, []);
+  }, [moveScope, stepScope]);
   const onPointerEnd = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     pointers.current.delete(e.pointerId);
     const p = press.current;
@@ -297,6 +396,14 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
     if (p.moved >= CLICK_SLOP_PX || performance.now() - p.at > CLICK_MS) return;
     const box = e.currentTarget.getBoundingClientRect();
     if (box.width <= 0 || box.height <= 0) return;
+    if (r.microscope) {
+      // Outside the circular field there is nothing to pick.
+      const rx = e.clientX - box.left - box.width / 2, ry = e.clientY - box.top - box.height / 2;
+      if (Math.hypot(rx, ry) > Math.min(box.width, box.height) / 2) {
+        onPickRef.current(null);
+        return;
+      }
+    }
     const hit = r.pick((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height, optsRef.current.cut);
     onPickRef.current(hit ? { value: hit.value, offsetMm: hit.labelOffsetMm } : null);
   }, []);
@@ -305,11 +412,29 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
     if (!canvas) return undefined;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      rendererRef.current?.zoom(Math.exp(e.deltaY * 0.001));
+      if (viewRef.current === 'microscope') {
+        // The microscope's magnification changes in steps: wheel up (away) magnifies.
+        wheelAcc.current -= e.deltaY * (e.deltaMode === 1 ? 40 : 1);
+        while (Math.abs(wheelAcc.current) >= WHEEL_PER_STEP) {
+          const by = Math.sign(wheelAcc.current);
+          onScopeRef.current((s) => ({ ...s, step: clampStep(s.step + by) }));
+          wheelAcc.current -= by * WHEEL_PER_STEP;
+        }
+      } else {
+        rendererRef.current?.zoom(Math.exp(e.deltaY * 0.001));
+      }
       dirty.current = true;
     };
+    // A right-button drag moves the microscope's field, so the page menu stays closed there.
+    const onMenu = (e: MouseEvent) => {
+      if (viewRef.current === 'microscope') e.preventDefault();
+    };
     canvas.addEventListener('wheel', onWheel, { passive: false });
-    return () => canvas.removeEventListener('wheel', onWheel);
+    canvas.addEventListener('contextmenu', onMenu);
+    return () => {
+      canvas.removeEventListener('wheel', onWheel);
+      canvas.removeEventListener('contextmenu', onMenu);
+    };
   }, []);
 
   return (
@@ -356,9 +481,41 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
           <p>{t('surgical.noWebgl2')}</p>
         </div>
       )}
+      {phase.kind === 'ready' && camera && specimen.frame && size.w > 0 && (
+        <div className="surgical__markers" aria-hidden="true" data-testid="surgical-markers">
+          {orientationMarkers(camera, specimen.frame).map((m) => {
+            const radius = (Math.min(size.w, size.h) / 2) * 0.86;
+            return (
+              <span
+                key={m.key}
+                className="surgical__marker"
+                data-testid={`surgical-marker-${m.key}`}
+                data-angle={Math.round((m.angle * 180) / Math.PI)}
+                style={{ left: size.w / 2 + radius * Math.cos(m.angle), top: size.h / 2 - radius * Math.sin(m.angle) }}
+              >
+                {t(`surgical.scope.marker.${m.key}`)}
+              </span>
+            );
+          })}
+        </div>
+      )}
       {phase.kind === 'ready' && (
         <div className="surgical__hud" aria-live="off" data-testid="surgical-hud">
-          <p>{t('surgical.help')}</p>
+          {camera && axes ? (
+            <>
+              <p data-testid="surgical-scope-status">
+                {t('surgical.scope.status', {
+                  mag: MAGNIFICATIONS[clampStep(scope.step)] ?? 0,
+                  field: Math.round(fieldDiameterMm(MAGNIFICATIONS[clampStep(scope.step)] ?? 10) * 10) / 10,
+                  wd: WORKING_DISTANCE_MM,
+                })}
+              </p>
+              <p>{t(axes[scope.approach].computed ? `surgical.scope.axis.${scope.approach}` : 'surgical.scope.axis.fallback')}</p>
+              <p>{t('surgical.scope.help')}</p>
+            </>
+          ) : (
+            <p>{t('surgical.help')}</p>
+          )}
           {stats && (
             <p>
               {t('surgical.fps', { fps: stats.fps })} · {t('surgical.resolution', { mm: stats.mm, scale: stats.scale })}
