@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { overviewLabels } from './loadColour';
 import {
   MAGNIFICATIONS,
   PAN_LIMIT_MM,
@@ -96,6 +97,16 @@ describe('computeApproaches', () => {
       expect(a.postauricular.computed).toBe(false);
       expect(angle(a.transcanal.view, right.lateral)).toBeLessThan(0.01);
       expect(dist(a.transcanal.target, [19.875, 19.875, 19.875])).toBeLessThan(1e-6);
+    }
+  });
+
+  it('gives the same axes from the coarse copy the view keeps as from the whole volume', () => {
+    const { grid } = synthetic();
+    const whole = computeApproaches(grid, structures, right, box);
+    const coarse = computeApproaches(overviewLabels(grid, 2), structures, right, box, 1);
+    for (const a of ['transcanal', 'postauricular'] as const) {
+      expect(angle(coarse[a].view, whole[a].view)).toBeLessThan(1e-6);
+      expect(dist(coarse[a].target, whole[a].target)).toBeLessThan(1e-6);
     }
   });
 

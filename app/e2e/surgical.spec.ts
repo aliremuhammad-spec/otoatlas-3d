@@ -334,6 +334,52 @@ test.describe('surgical view', () => {
     await expect(page.getByTestId('surgical-approach')).toHaveCount(0);
   });
 
+  test('comes back after the device resets the graphics, and keeps a specimen for offline use', async ({ page }) => {
+    await serve(page, 'content-colour');
+    await page.goto('/');
+    await page.getByTestId('open-surgical').click({ timeout: 8000 });
+    const stage = page.getByTestId('surgical-stage');
+    await expect(stage).toHaveAttribute('data-phase', 'ready', { timeout: 30_000 });
+    const canvas = page.getByTestId('surgical-canvas');
+    await page.waitForTimeout(500);
+    expect(await tissueShare(page, await canvas.screenshot())).toBeGreaterThan(0.02);
+
+    // Lose the graphics context the way a phone does under memory pressure, then give it back.
+    await page.evaluate(() => {
+      const c = document.querySelector<HTMLCanvasElement>('[data-testid="surgical-canvas"]');
+      const ext = c?.getContext('webgl2')?.getExtension('WEBGL_lose_context');
+      if (!ext) throw new Error('no WEBGL_lose_context');
+      (window as unknown as { lose: WEBGL_lose_context }).lose = ext;
+      ext.loseContext();
+    });
+    await expect(page.getByTestId('surgical-context-lost')).toBeVisible();
+    await page.waitForTimeout(200);
+    await page.evaluate(() => (window as unknown as { lose: WEBGL_lose_context }).lose.restoreContext());
+    await expect(page.getByTestId('surgical-context-lost')).toHaveCount(0);
+    await page.getByTestId('surgical-cut').fill('0.1');
+    await page.waitForTimeout(500);
+    expect(await tissueShare(page, await canvas.screenshot())).toBeGreaterThan(0.02);
+
+    // Offline copy: every file of the specimen goes into the caches the service worker reads.
+    const offline = page.getByTestId('surgical-offline');
+    await expect(offline).toHaveAttribute('data-state', 'missing');
+    await page.getByTestId('surgical-offline-keep').click();
+    await expect(offline).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+    await expect(page.getByTestId('surgical-offline-status')).toContainText('opens without internet');
+    const kept = await page.evaluate(async () => {
+      const names = ['specimen-manifests', 'specimen-content'];
+      const urls: string[] = [];
+      for (const n of names) for (const r of await (await caches.open(n)).keys()) urls.push(new URL(r.url).pathname);
+      return urls;
+    });
+    expect(kept.some((u) => u.endsWith('/TEST-COLOUR-01/manifest.json'))).toBe(true);
+    expect(kept.some((u) => u.includes('/TEST-COLOUR-01/') && u.endsWith('.bricks'))).toBe(true);
+    // Opening the screen again finds it kept.
+    await page.getByRole('button', { name: 'Back' }).click();
+    await page.getByTestId('open-surgical').click();
+    await expect(page.getByTestId('surgical-offline')).toHaveAttribute('data-state', 'saved', { timeout: 15_000 });
+  });
+
   test('is in Arabic, with the credit and the disclaimer', async ({ browser }) => {
     const context = await browser.newContext({ locale: 'ar-SY' });
     const page = await context.newPage();

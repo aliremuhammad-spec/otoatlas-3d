@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useI18n } from '../i18n/I18nProvider';
-import { colourBox, cropLabels, loadColourVolume, loadLabelVolume, type ColourSpecimen } from './loadColour';
+import { colourBox, loadColourVolume, loadLabelsForView, type ColourSpecimen } from './loadColour';
 import { PICK_STRENGTH, buildLut, type StructureState } from './lut';
 import {
   MAGNIFICATIONS,
@@ -16,12 +16,17 @@ import {
   type ApproachAxis,
   type MicroscopeState,
 } from './microscope';
-import { chooseTier, adaptScale, type DeviceProfile, type Quality } from './tier';
+import { SLOW_CHECKS_TO_STEP_DOWN, adaptScale, chooseTier, slowStreak, type DeviceProfile, type Quality } from './tier';
 import { NoWebGL2Error, VolumeRenderer } from './VolumeRenderer';
 
 function deviceProfile(): DeviceProfile {
   const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-  return { shortSide: Math.min(window.screen?.width || 1024, window.screen?.height || 1024), coarsePointer: coarse };
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  return {
+    shortSide: Math.min(window.screen?.width || 1024, window.screen?.height || 1024),
+    coarsePointer: coarse,
+    memoryGb: typeof memory === 'number' && memory > 0 ? memory : null,
+  };
 }
 
 type Phase =
@@ -100,6 +105,10 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
   const [attempt, setAttempt] = useState(0);
   const [stats, setStats] = useState<{ fps: number; mm: number; scale: number } | null>(null);
   const [reduced, setReduced] = useState(false);
+  /** True once the automatic quality has moved to the coarser tier because the view stayed slow. */
+  const [steppedDown, setSteppedDown] = useState(false);
+  /** True while the device has taken the graphics away; the picture is rebuilt when they come back. */
+  const [contextLost, setContextLost] = useState(false);
   const normalsFor = useRef<string | null>(null);
   const labelsFor = useRef<string | null>(null);
   const onLabelsRef = useRef(onLabels);
@@ -120,8 +129,16 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
   onScopeRef.current = onScope;
   /** Largest 3D texture side of this device; null until the renderer exists. */
   const [maxSide, setMaxSide] = useState<number | null>(null);
-  const tier = chooseTier(specimen.colour, deviceProfile(), quality, maxSide ?? Infinity);
+  const effectiveQuality: Quality = quality === 'auto' && steppedDown ? 'standard' : quality;
+  const tier = chooseTier(specimen.colour, deviceProfile(), effectiveQuality, maxSide ?? Infinity);
   const tierMm = tier?.volume.spacingMm ?? null;
+  // The view may step down by itself only in automatic quality, and only when a coarser tier would be chosen.
+  const coarser = quality === 'auto' && !steppedDown ? chooseTier(specimen.colour, deviceProfile(), 'standard', maxSide ?? Infinity) : null;
+  const canStepDownRef = useRef(false);
+  canStepDownRef.current = coarser !== null && tierMm !== null && coarser.volume.spacingMm > tierMm;
+
+  // A quality the person picks starts afresh: the automatic step down applies only to the automatic choice.
+  useEffect(() => setSteppedDown(false), [quality]);
 
   useEffect(() => {
     optsRef.current = { translucent, cut, ao };
@@ -142,6 +159,7 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
     rendererRef.current = renderer;
     setMaxSide(renderer.maxTextureSize);
     renderer.onContextChange = (lost) => {
+      setContextLost(lost);
       if (!lost) dirty.current = true;
     };
     const observer =
@@ -160,6 +178,7 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
     let acc = 0;
     let lastDraw = 0;
     let refined = true;
+    let slow = 0;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
       if (!dirty.current || !renderer.ready) {
@@ -186,6 +205,11 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
           const next = adaptScale(scaleRef.current, fps, ceilingRef.current);
           const changed = next !== scaleRef.current;
           if (next < scaleRef.current) setReduced(true);
+          slow = slowStreak(slow, fps, scaleRef.current);
+          if (slow >= SLOW_CHECKS_TO_STEP_DOWN && canStepDownRef.current) {
+            slow = 0;
+            setSteppedDown(true);
+          }
           scaleRef.current = next;
           setStats({ fps: Math.round(fps), mm: renderer.voxelMm ?? 0, scale: next });
           frames = 0;
@@ -238,13 +262,14 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
         if (block) {
           setPhase({ kind: 'loading', step: 2, fraction: 0 });
           try {
-            const labels = await loadLabelVolume(specimen.path, block, (p) =>
+            // Only the part inside the colour block is kept at full resolution, plus a coarse copy of the whole
+            // volume for the approach axes (the canal reaches past the colour block).
+            const { labels, overview } = await loadLabelsForView(specimen.path, block, box, (p) =>
               !cancelled && setPhase({ kind: 'loading', step: 2, fraction: p.fraction }),
             );
             if (cancelled) return;
-            // The approach axes use the whole label volume: the canal reaches past the colour block.
-            computedAxes = computeApproaches(labels, specimen.structures, specimen.frame, box);
-            renderer.setLabels(cropLabels(labels, box.min, box.max));
+            computedAxes = computeApproaches(overview, specimen.structures, specimen.frame, box, 1);
+            renderer.setLabels(labels);
             labelsFor.current = specimen.path;
           } catch {
             // The picture works without labels; only the structure list is lost.
@@ -471,6 +496,11 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
           </button>
         </div>
       )}
+      {contextLost && phase.kind === 'ready' && (
+        <div className="surgical__overlay" role="status" data-testid="surgical-context-lost">
+          <p>{t('surgical.contextLost')}</p>
+        </div>
+      )}
       {phase.kind === 'toolarge' && (
         <div className="surgical__overlay" role="alert" data-testid="surgical-toolarge">
           <p>{t('surgical.tooLarge')}</p>
@@ -522,6 +552,10 @@ export function SurgicalView({ specimen, quality, translucent, cut, ao, structur
             </p>
           )}
           {reduced && <p>{t('surgical.reducedScale')}</p>}
+          {steppedDown && quality === 'auto' && tierMm !== null && (
+            <p data-testid="surgical-stepped-down">{t('surgical.steppedDown', { mm: tierMm })}</p>
+          )}
+          {tier?.limitedByMemory && <p data-testid="surgical-memory-limit">{t('surgical.memoryLimit', { mm: tier.volume.spacingMm })}</p>}
         </div>
       )}
     </div>
