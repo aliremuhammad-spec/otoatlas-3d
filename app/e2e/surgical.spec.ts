@@ -162,6 +162,22 @@ test.describe('surgical view', () => {
     await expect(page.getByTestId('surgical-structure-malleus')).not.toBeChecked();
     await expect(page.getByTestId('surgical-structure-scala_tympani')).toBeChecked();
 
+    // Search narrows the list, in either language; "only these" keeps the matches.
+    await page.getByTestId('surgical-show-all').click();
+    const search = page.getByTestId('surgical-search');
+    await search.fill('scala');
+    await expect(page.getByTestId('surgical-structure-malleus')).toHaveCount(0);
+    await expect(page.getByTestId('surgical-structure-scala_tympani')).toBeVisible();
+    await page.getByTestId('surgical-isolate-matches').click();
+    await expect(list).toContainText('1 of 2 shown');
+    await search.fill('zzz');
+    await expect(page.getByTestId('surgical-search-none')).toBeVisible();
+    await search.fill('المطرقة');
+    await expect(page.getByTestId('surgical-structure-malleus')).toBeVisible();
+    await expect(page.getByTestId('surgical-structure-malleus')).not.toBeChecked();
+    await search.fill('');
+    await expect(page.getByTestId('surgical-structure-scala_tympani')).toBeVisible();
+
     // Tinting changes the colours.
     await page.getByTestId('surgical-show-all').click();
     await page.getByTestId('surgical-tint').check();
