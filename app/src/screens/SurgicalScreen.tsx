@@ -5,6 +5,7 @@ import { useI18n } from '../i18n/I18nProvider';
 import { listColourSpecimens, type ColourSpecimen } from '../surgical/loadColour';
 import { isolate, type StructureState } from '../surgical/lut';
 import { SurgicalCard } from '../surgical/SurgicalCard';
+import { SurgicalOffline } from '../surgical/SurgicalOffline';
 import { SurgicalStructures } from '../surgical/SurgicalStructures';
 import { SurgicalView, type Pick, type ViewMode } from '../surgical/SurgicalView';
 import { APPROACHES, MAGNIFICATIONS, clampStep, openingState, type Approach, type MicroscopeState } from '../surgical/microscope';
@@ -219,6 +220,7 @@ export function SurgicalScreen({ onBack }: Props) {
               </div>
             )}
           </div>
+          <SurgicalOffline key={specimen.path} specimen={specimen} />
           {specimen.draft && <p className="note">{t('surgical.draft')}</p>}
         </>
       )}

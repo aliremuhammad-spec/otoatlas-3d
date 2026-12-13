@@ -182,6 +182,8 @@ export function computeApproaches(
   structures: readonly { id: string; value: number }[],
   frame: Frame | null,
   box: { min: V3; max: V3 },
+  /** Voxels skipped between samples; 1 for a grid that is already a coarse copy. */
+  stride = 2,
 ): Record<Approach, ApproachAxis> {
   const lateral: V3 = frame ? norm(frame.lateral) : [1, 0, 0];
   const superior: V3 = frame ? norm(frame.superior) : [0, 0, 1];
@@ -202,8 +204,7 @@ export function computeApproaches(
   const [nx, ny, nz] = labels.dims;
   const sp = labels.spacingMm;
   const o = labels.originMm;
-  // Every second voxel on each axis: the axes need the shape, not every voxel (8 times faster).
-  const stride = 2;
+  // By default every second voxel on each axis: the axes need the shape, not every voxel (8 times faster).
   const canalPoints: number[] = [];
   for (let z = 0; z < nz; z += stride) {
     for (let y = 0; y < ny; y += stride) {

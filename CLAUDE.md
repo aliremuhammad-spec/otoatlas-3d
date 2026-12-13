@@ -208,11 +208,42 @@ Done in part 2b (PRs #6, #7 and the label-fill PR, 2 to 3 Dec; checked live on Z
   air_spaces`) do not spread, labelled voxels never change; manifest `filled_mm`, `not_spread`. 33 s and 1.3 GB on a
   THETA-sized grid. The browser also crops the label volume to the colour box before upload (`cropLabels`; ZETA's full label
   grid would be a 176 MB texture).
-- Tests: 121 unit, 36 e2e, 101 pipeline.
+- Tests after part 2b: 121 unit, 36 e2e, 101 pipeline.
 
-Not done (next, WP3 or a short 2c):
-1. Check on his phone and iPad and the other five specimens; read the fps the HUD shows (AO adds 12 texture reads per pixel).
-2. Search in the structure list; Bern labels if Bern gets colour.
+Done on 13 Dec (three PRs, each merged once CI was green):
+- **Search in the structure list** (PR #10, `surgical/search.ts`): matches English, Arabic (normalised like the topics search),
+  Latin, group names and ids; "only these" hides every other structure; a line says when nothing matches. Bern labels skipped:
+  Bern has no colour volume, so the surgical view never shows Bern.
+- **WP3, operating microscope** (PR #11, `surgical/microscope.ts`): a "View" select (free turning stays the default) switches to
+  the microscope. Axes per specimen from the label volume: transcanal = principal axis of `external_acoustic_meatus` voxels within
+  15 mm of the membrane centroid, pointed lateral and aimed at the membrane centre (fallback: membrane normal, then lateral);
+  postauricular = lateral, aimed at `mastoid_antrum` (else `temporal_bone_air_cells`); targets clamped to the colour box; the
+  screen says when it fell back. Camera at a fixed working distance (draft 250 mm), steps 4/6/10/16/25x (draft), field 200/M mm,
+  opening 10x transcanal and 6x postauricular, tilt 35 degrees about the focus, travel 12 mm, circular field (shader `uCircle`),
+  Sup/Inf/Ant/Post markers from the anatomical frame (a left ear is mirrored), drag tilts, shift or right drag or two fingers
+  slide, wheel or pinch steps. Checked on real labels (dev-data-mastoid): transcanal 17.5 (ZETA), 18.5 (ETA), 19.8 (ALPHA)
+  degrees from lateral, posterolateral, under 0.1 mm from the membrane centre. The postauricular axis could not be checked on the
+  dev extracts (no antrum label there; the antrum is computed in the content job). Waiting on him: the opening view of both
+  approaches on two specimens, working distance and magnifications (plan decisions).
+  Trap: an e2e comparison of two canvas screenshots must allow rounding (the still picture is redrawn at full scale); compare
+  the mean pixel difference, not the bytes.
+- **WP6, performance and devices** (PR #12):
+  - Memory limits (`tier.ts`): a colour tier counts 4 bytes a voxel twice (page copy kept for context restore, plus texture);
+    phones and devices reporting 2 GB (`navigator.deviceMemory`) get 160 MB, 4 GB get 320 MB, others only the texture limit; a
+    finer tier that does not fit is passed over and the HUD says so; if none fits, the smallest is used.
+  - Labels are unpacked in pieces (`LabelStream`, `gunzipInPieces`, `loadLabelsForView`): only the crop to the colour box and a
+    stride-2 coarse copy of the whole volume (for the approach axes) are kept. ZETA's whole label grid (176 MB) is never in memory.
+  - Automatic tier: after 3 frame-rate checks in a row under 30 fps at the smallest render scale, automatic quality moves to the
+    0.2 mm tier by itself and says so; picking a quality starts afresh.
+  - Context loss: an overlay says the device reset the graphics; the picture is rebuilt on restore (e2e with WEBGL_lose_context).
+  - Offline (`surgical/offline.ts`, `SurgicalOffline.tsx`): a button keeps the specimen's manifest, both on-site tiers, normals and
+    labels in the service worker's own caches (`specimen-manifests` for JSON, `specimen-content` otherwise) at the loaders' exact
+    addresses, then asks `navigator.storage.persist()`; the line under it says whether it is kept and whether the browser may clear it.
+  - Waiting on him: the device matrix (phone, iPad, PC; read the HUD fps).
+- Tests: 154 unit, 38 e2e, 101 pipeline.
+
+Not done:
+1. His checks: device matrix on phone, iPad and PC; the microscope opening views on two specimens; the other five specimens.
 3. Reviewer: is "tissue within 1 mm counts with the structure" acceptable for teaching? Is the crevice shading helpful?
 
 ## WP1 result (done 27/28 Nov, one build session after the WP0 session; the user approved the specimen list, the size budget and the montages)

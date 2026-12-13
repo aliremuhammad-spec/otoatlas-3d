@@ -129,20 +129,32 @@ export async function loadLabelVolume(
   return { dims: block.dims, spacingMm: block.spacingMm, originMm: block.originMm, data };
 }
 
-/**
- * The part of a label volume inside a box (mm, voxel centres), plus one voxel around it. The published label
- * volume covers every mask of the specimen (ZETA: 641 x 579 x 475 voxels, 176 MB as a texture), far more than
- * the colour block; only the part the colour can show is sent to the graphics card.
- */
-export function cropLabels(l: LabelData, min: readonly [number, number, number], max: readonly [number, number, number]): LabelData {
+/** Voxel bounds (inclusive) of a box in mm inside a label grid, plus one voxel around it; null when they miss. */
+function cropBounds(
+  l: { dims: readonly [number, number, number]; spacingMm: number; originMm: readonly [number, number, number] },
+  min: readonly [number, number, number],
+  max: readonly [number, number, number],
+): { lo: [number, number, number]; dims: [number, number, number] } | null {
   const lo = [0, 1, 2].map((k) => Math.max(0, Math.floor(((min[k] ?? 0) - (l.originMm[k] ?? 0)) / l.spacingMm) - 1));
   const hi = [0, 1, 2].map((k) =>
     Math.min((l.dims[k] ?? 1) - 1, Math.ceil(((max[k] ?? 0) - (l.originMm[k] ?? 0)) / l.spacingMm) + 1),
   );
   const [x0 = 0, y0 = 0, z0 = 0] = lo;
   const [x1 = 0, y1 = 0, z1 = 0] = hi;
-  if (x1 < x0 || y1 < y0 || z1 < z0) return { ...l, dims: [1, 1, 1], data: new Uint8Array(1) };
-  const d: [number, number, number] = [x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1];
+  if (x1 < x0 || y1 < y0 || z1 < z0) return null;
+  return { lo: [x0, y0, z0], dims: [x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1] };
+}
+
+/**
+ * The part of a label volume inside a box (mm, voxel centres), plus one voxel around it. The published label
+ * volume covers every mask of the specimen (ZETA: 641 x 579 x 475 voxels, 176 MB as a texture), far more than
+ * the colour block; only the part the colour can show is sent to the graphics card.
+ */
+export function cropLabels(l: LabelData, min: readonly [number, number, number], max: readonly [number, number, number]): LabelData {
+  const b = cropBounds(l, min, max);
+  if (!b) return { ...l, dims: [1, 1, 1], data: new Uint8Array(1) };
+  const d = b.dims;
+  const [x0, y0, z0] = b.lo;
   if (d[0] === l.dims[0] && d[1] === l.dims[1] && d[2] === l.dims[2]) return l;
   const [nx, ny] = l.dims;
   const out = new Uint8Array(d[0] * d[1] * d[2]);
@@ -154,6 +166,147 @@ export function cropLabels(l: LabelData, min: readonly [number, number, number],
   }
   const s = l.spacingMm;
   return { dims: d, spacingMm: s, originMm: [l.originMm[0] + x0 * s, l.originMm[1] + y0 * s, l.originMm[2] + z0 * s], data: out };
+}
+
+/** Every `stride`-th voxel on each axis, starting at voxel 0: a coarse copy of the whole label volume. */
+export function overviewLabels(l: LabelData, stride: number): LabelData {
+  const [nx, ny, nz] = l.dims;
+  const d: [number, number, number] = [Math.ceil(nx / stride), Math.ceil(ny / stride), Math.ceil(nz / stride)];
+  const out = new Uint8Array(d[0] * d[1] * d[2]);
+  for (let z = 0; z < d[2]; z++) {
+    for (let y = 0; y < d[1]; y++) {
+      const row = (z * stride * ny + y * stride) * nx;
+      const to = (z * d[1] + y) * d[0];
+      for (let x = 0; x < d[0]; x++) out[to + x] = l.data[row + x * stride] ?? 0;
+    }
+  }
+  return { dims: d, spacingMm: l.spacingMm * stride, originMm: l.originMm, data: out };
+}
+
+/**
+ * Takes the unpacked label bytes as they arrive and keeps only two things: the part inside the colour box at full
+ * resolution, and a coarse copy of the whole volume (every `stride`-th voxel) for the approach axes. The whole
+ * volume is never held in memory: ZETA's is 176 MB, too much for a phone next to the colour volume.
+ */
+export class LabelStream {
+  readonly cropped: LabelData;
+  readonly overview: LabelData;
+  private slice: Uint8Array;
+  private filled = 0;
+  private z = 0;
+  private bounds: { lo: [number, number, number]; dims: [number, number, number] } | null;
+
+  constructor(
+    private block: { dims: readonly [number, number, number]; spacingMm: number; originMm: readonly [number, number, number] },
+    min: readonly [number, number, number],
+    max: readonly [number, number, number],
+    private stride = 2,
+  ) {
+    const [nx, ny, nz] = block.dims;
+    this.slice = new Uint8Array(nx * ny);
+    this.bounds = cropBounds(block, min, max);
+    const s = block.spacingMm;
+    const b = this.bounds;
+    this.cropped = b
+      ? {
+          dims: b.dims,
+          spacingMm: s,
+          originMm: [block.originMm[0] + b.lo[0] * s, block.originMm[1] + b.lo[1] * s, block.originMm[2] + b.lo[2] * s],
+          data: new Uint8Array(b.dims[0] * b.dims[1] * b.dims[2]),
+        }
+      : { dims: [1, 1, 1], spacingMm: s, originMm: block.originMm, data: new Uint8Array(1) };
+    const od: [number, number, number] = [Math.ceil(nx / stride), Math.ceil(ny / stride), Math.ceil(nz / stride)];
+    this.overview = { dims: od, spacingMm: s * stride, originMm: block.originMm, data: new Uint8Array(od[0] * od[1] * od[2]) };
+  }
+
+  /** Bytes taken so far. */
+  get received(): number {
+    return this.z * this.slice.length + this.filled;
+  }
+
+  /** True once every voxel has arrived. */
+  get complete(): boolean {
+    return this.z === this.block.dims[2] && this.filled === 0;
+  }
+
+  push(chunk: Uint8Array): void {
+    let at = 0;
+    while (at < chunk.length) {
+      if (this.z >= this.block.dims[2]) throw new Error('label volume is larger than stated');
+      const take = Math.min(chunk.length - at, this.slice.length - this.filled);
+      this.slice.set(chunk.subarray(at, at + take), this.filled);
+      this.filled += take;
+      at += take;
+      if (this.filled === this.slice.length) {
+        this.keep();
+        this.filled = 0;
+        this.z += 1;
+      }
+    }
+  }
+
+  private keep(): void {
+    const nx = this.block.dims[0];
+    const z = this.z;
+    const b = this.bounds;
+    if (b && z >= b.lo[2] && z < b.lo[2] + b.dims[2]) {
+      const zz = z - b.lo[2];
+      for (let y = 0; y < b.dims[1]; y++) {
+        const from = (b.lo[1] + y) * nx + b.lo[0];
+        this.cropped.data.set(this.slice.subarray(from, from + b.dims[0]), (zz * b.dims[1] + y) * b.dims[0]);
+      }
+    }
+    const st = this.stride;
+    if (z % st === 0) {
+      const [ox, oy] = this.overview.dims;
+      const oz = z / st;
+      for (let y = 0; y < oy; y++) {
+        const row = y * st * nx;
+        const to = (oz * oy + y) * ox;
+        for (let x = 0; x < ox; x++) this.overview.data[to + x] = this.slice[row + x * st] ?? 0;
+      }
+    }
+  }
+}
+
+/** Unpacks gzip in pieces, handing each piece on as it comes; never holds the whole unpacked file. */
+export async function gunzipInPieces(compressed: Uint8Array<ArrayBuffer>, onPiece: (piece: Uint8Array) => void): Promise<void> {
+  if (typeof DecompressionStream === 'function') {
+    const reader = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      onPiece(value);
+    }
+  }
+  // iPadOS and iOS before 16.4 have no DecompressionStream.
+  const { Gunzip } = await import('three/examples/jsm/libs/fflate.module.js');
+  const g = new Gunzip((piece: Uint8Array) => onPiece(piece));
+  const step = 1 << 16;
+  for (let i = 0; i < compressed.length; i += step) g.push(compressed.subarray(i, i + step), i + step >= compressed.length);
+}
+
+/**
+ * Downloads the label volume and keeps only the part inside the box plus a coarse copy of the whole (see
+ * `LabelStream`). Same address as `loadLabelVolume`.
+ */
+export async function loadLabelsForView(
+  path: string,
+  block: ManifestLabelVolume,
+  box: { min: readonly [number, number, number]; max: readonly [number, number, number] },
+  onProgress?: (p: LoadProgress) => void,
+  base = CONTENT_BASE,
+  stride = 2,
+): Promise<{ labels: LabelData; overview: LabelData }> {
+  const compressed = await fetchBytes(`${base}/${path}/${block.file}?v=${block.bytes}`, (received, total) => {
+    const expected = total ?? block.bytes;
+    onProgress?.({ fraction: 0.8 * Math.min(1, received / Math.max(1, expected)) });
+  });
+  const stream = new LabelStream(block, box.min, box.max, stride);
+  await gunzipInPieces(compressed, (piece) => stream.push(piece));
+  if (!stream.complete) throw new Error('label volume has the wrong size');
+  onProgress?.({ fraction: 1 });
+  return { labels: stream.cropped, overview: stream.overview };
 }
 
 /** The box (voxel centres, mm) that any colour tier of a specimen covers. */

@@ -1,5 +1,13 @@
 import type { ManifestColour, ManifestColourVolume } from '../viewer/manifest';
-import { MIN_RENDER_SCALE, adaptScale, chooseTier, isPhone } from './tier';
+import {
+  MIN_RENDER_SCALE,
+  adaptScale,
+  chooseTier,
+  isPhone,
+  memoryBudgetBytes,
+  slowStreak,
+  tierBytes,
+} from './tier';
 
 function volume(spacingMm: number, onSite: boolean): ManifestColourVolume {
   return {
@@ -82,5 +90,46 @@ describe('adaptive render scale', () => {
 
   it('leaves the scale alone in between', () => {
     expect(adaptScale(0.7, 40, 1)).toBe(0.7);
+  });
+});
+
+describe('memory limits', () => {
+  const MB = 1024 * 1024;
+  const sized = (spacingMm: number, side: number): ManifestColourVolume => ({ ...volume(spacingMm, true), dims: [side, side, side] });
+  // 0.15 mm: 300^3 x 4 x 2 = 206 MB; 0.2 mm: 220^3 x 4 x 2 = 81 MB.
+  const big: ManifestColour = { ...colour, tiers: [sized(0.15, 300), sized(0.2, 220)] };
+
+  it('gives phones and small-memory devices a smaller budget', () => {
+    expect(memoryBudgetBytes(phone)).toBe(160 * MB);
+    expect(memoryBudgetBytes({ ...computer, memoryGb: 2 })).toBe(160 * MB);
+    expect(memoryBudgetBytes({ ...tablet, memoryGb: 4 })).toBe(320 * MB);
+    expect(memoryBudgetBytes({ ...computer, memoryGb: 8 })).toBe(Infinity);
+    expect(memoryBudgetBytes(computer)).toBe(Infinity);
+  });
+
+  it('counts four bytes a voxel, twice', () => {
+    expect(tierBytes(sized(0.2, 10))).toBe(8000);
+  });
+
+  it('passes over a tier that would not fit, and says so', () => {
+    const c = chooseTier(big, { ...computer, memoryGb: 2 }, 'fine');
+    expect(c?.volume.spacingMm).toBe(0.2);
+    expect(c?.limitedByMemory).toBe(true);
+    expect(chooseTier(big, { ...computer, memoryGb: 8 }, 'fine')?.limitedByMemory).toBe(false);
+    expect(chooseTier(big, phone)?.limitedByMemory).toBe(false);
+  });
+
+  it('uses the smallest tier when none fits, rather than nothing', () => {
+    const huge: ManifestColour = { ...colour, tiers: [sized(0.15, 500), sized(0.2, 400)] };
+    expect(chooseTier(huge, phone, 'fine')?.volume.spacingMm).toBe(0.2);
+  });
+});
+
+describe('stepping down a tier', () => {
+  it('counts slow checks only at the smallest scale', () => {
+    expect(slowStreak(0, 20, MIN_RENDER_SCALE)).toBe(1);
+    expect(slowStreak(2, 20, MIN_RENDER_SCALE)).toBe(3);
+    expect(slowStreak(2, 20, 0.6)).toBe(0);
+    expect(slowStreak(2, 45, MIN_RENDER_SCALE)).toBe(0);
   });
 });
