@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { useI18n } from '../i18n/I18nProvider';
 import { displayName } from '../viewer/names';
 import type { SurgicalStructure } from './loadColour';
 import { isolate, type StructureState } from './lut';
+import { filterStructures } from './search';
 
 interface Props {
   structures: readonly SurgicalStructure[];
@@ -19,9 +21,12 @@ function hex(color: number): string {
  */
 export function SurgicalStructures({ structures, state, onChange }: Props) {
   const { t, locale } = useI18n();
+  const [query, setQuery] = useState('');
   const ids = structures.map((s) => s.id);
+  const matches = filterStructures(structures, query);
+  const searching = query.trim().length > 0;
   const groups = new Map<string, { title: string; items: SurgicalStructure[] }>();
-  for (const s of structures) {
+  for (const s of matches) {
     const key = s.group?.id ?? '';
     const entry = groups.get(key) ?? { title: s.group ? displayName(s.group.names, locale) : t('surgical.structures.other'), items: [] };
     entry.items.push(s);
@@ -56,6 +61,35 @@ export function SurgicalStructures({ structures, state, onChange }: Props) {
           {t('surgical.structures.tint')}
         </label>
       </div>
+      <div className="surgical__structures-search">
+        <label>
+          <span className="visually-hidden">{t('surgical.structures.search')}</span>
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('surgical.structures.search')}
+            data-testid="surgical-search"
+          />
+        </label>
+        {searching && matches.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              const keep = new Set(matches.map((s) => s.id));
+              onChange({ ...state, hidden: new Set(ids.filter((id) => !keep.has(id))) });
+            }}
+            data-testid="surgical-isolate-matches"
+          >
+            {t('surgical.structures.isolateMatches', { count: matches.length })}
+          </button>
+        )}
+      </div>
+      {searching && matches.length === 0 && (
+        <p className="surgical__structures-none" data-testid="surgical-search-none">
+          {t('surgical.structures.noMatch')}
+        </p>
+      )}
       {[...groups.entries()].map(([key, g]) => (
         <section key={key} aria-label={g.title}>
           <h3>{g.title}</h3>
