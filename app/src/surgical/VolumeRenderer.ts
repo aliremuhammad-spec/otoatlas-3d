@@ -6,6 +6,7 @@
  * small style table (`lut.ts`).
  */
 import { LUT_ROWS, LUT_WIDTH, buildLut } from './lut';
+import type { MicroscopeCamera } from './microscope';
 import { pickAlongRay, rayDirection, type PickHit } from './pick';
 
 export class NoWebGL2Error extends Error {
@@ -53,7 +54,7 @@ const FS = `#version 300 es
 precision highp float; precision highp sampler3D;
 uniform sampler3D uCol; uniform sampler3D uNrm; uniform sampler3D uOcc; uniform sampler3D uLab; uniform sampler2D uLut;
 uniform vec3 uBoxMin, uBoxSize, uNMin, uNSize, uCam, uLMin, uLSize; uniform float uHasLab;
-uniform mat4 uInvVP; uniform vec2 uRes; uniform float uStep, uMode, uCut, uAO;
+uniform mat4 uInvVP; uniform vec2 uRes; uniform float uStep, uMode, uCut, uAO, uCircle;
 out vec4 o;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 // Opacity a ray would meet at q, counting hidden structures as empty.
@@ -82,6 +83,13 @@ float occlusion(vec3 p, vec3 up) {
   return occ / 6.0;
 }
 void main() {
+  // The microscope's circular field: black outside, a slight darkening toward the rim.
+  float rim = 1.0;
+  if (uCircle > 0.5) {
+    float r = length(gl_FragCoord.xy - 0.5 * uRes) / (0.5 * min(uRes.x, uRes.y));
+    if (r > 1.0) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    rim = mix(1.0, 0.55, smoothstep(0.82, 1.0, r));
+  }
   vec2 ndc = gl_FragCoord.xy / uRes * 2.0 - 1.0;
   vec4 f = uInvVP * vec4(ndc, 1.0, 1.0); vec3 far = f.xyz / f.w;
   vec3 d = normalize(far - uCam);
@@ -89,7 +97,7 @@ void main() {
   vec3 tmn = min(t0, t1), tmx = max(t0, t1);
   float tn = max(max(tmn.x, tmn.y), max(tmn.z, 0.0)), tf = min(min(tmx.x, tmx.y), tmx.z);
   vec3 bg = vec3(0.055, 0.078, 0.094);
-  if (tf <= tn) { o = vec4(bg, 1.0); return; }
+  if (tf <= tn) { o = vec4(bg * rim, 1.0); return; }
   float t = tn + (tf - tn) * uCut + hash(gl_FragCoord.xy) * uStep;
   vec3 col = vec3(0.0); float T = 1.0;
   for (int i = 0; i < 2400; i++) {
@@ -130,7 +138,7 @@ void main() {
     }
     t += uStep;
   }
-  o = vec4(col + T * bg, 1.0);
+  o = vec4((col + T * bg) * rim, 1.0);
 }`;
 
 // ---------------------------------------------------------------- small vector and matrix helpers
@@ -225,10 +233,10 @@ export function buildOccupancy(dims: V3, rgba: Uint8Array): { dims: V3; data: Ui
 
 type UniformName =
   | 'uCol' | 'uNrm' | 'uOcc' | 'uBoxMin' | 'uBoxSize' | 'uNMin' | 'uNSize' | 'uCam'
-  | 'uInvVP' | 'uRes' | 'uStep' | 'uMode' | 'uCut' | 'uAO' | 'uLab' | 'uLut' | 'uLMin' | 'uLSize' | 'uHasLab';
+  | 'uInvVP' | 'uRes' | 'uStep' | 'uMode' | 'uCut' | 'uAO' | 'uLab' | 'uLut' | 'uLMin' | 'uLSize' | 'uHasLab' | 'uCircle';
 const UNIFORMS: readonly UniformName[] = [
   'uCol', 'uNrm', 'uOcc', 'uBoxMin', 'uBoxSize', 'uNMin', 'uNSize', 'uCam', 'uInvVP', 'uRes', 'uStep', 'uMode', 'uCut', 'uAO',
-  'uLab', 'uLut', 'uLMin', 'uLSize', 'uHasLab',
+  'uLab', 'uLut', 'uLMin', 'uLSize', 'uHasLab', 'uCircle',
 ];
 
 export class VolumeRenderer {
@@ -247,6 +255,8 @@ export class VolumeRenderer {
   private center: V3 = [0, 0, 0];
   private radius = 30;
   private basis = { a: [1, 0, 0] as V3, b: [0, 1, 0] as V3, u: [0, 0, 1] as V3 };
+  /** When set, the picture is the operating microscope's view instead of the free orbit. */
+  private scope: MicroscopeCamera | null = null;
   private yaw = 0.5;
   private pitch = 0.25;
   private dist = 90;
@@ -462,6 +472,15 @@ export class VolumeRenderer {
     this.pitch = 0.2;
   }
 
+  /** Look through the operating microscope (circular field, its own camera), or back to the free orbit with null. */
+  setMicroscope(cam: MicroscopeCamera | null): void {
+    this.scope = cam;
+  }
+
+  get microscope(): MicroscopeCamera | null {
+    return this.scope;
+  }
+
   rotate(dx: number, dy: number): void {
     this.yaw -= dx * 0.008;
     this.pitch = Math.max(-1.4, Math.min(1.4, this.pitch + dy * 0.008));
@@ -488,12 +507,21 @@ export class VolumeRenderer {
 
   /** Where the eye is and the inverse view-projection matrix, for the current canvas shape. */
   private camera(): { eye: V3; invVP: number[] } {
+    const aspect = this.canvas.width / this.canvas.height;
+    if (this.scope) {
+      const s = this.scope;
+      // The circular field fits the shorter side of the picture.
+      const fovy = aspect >= 1 ? s.fieldAngle : 2 * Math.atan(Math.tan(s.fieldAngle / 2) / aspect);
+      const P = perspective(fovy, aspect, s.near, s.far);
+      const V = lookAt(s.eye, s.focus, s.up);
+      return { eye: s.eye, invVP: invert(mul(P, V)) };
+    }
     const { a, b, u } = this.basis;
     const ca = Math.cos(this.pitch);
     const at = (k: 0 | 1 | 2): number =>
       this.center[k] + this.dist * (ca * (Math.cos(this.yaw) * a[k] + Math.sin(this.yaw) * b[k]) + Math.sin(this.pitch) * u[k]);
     const eye: V3 = [at(0), at(1), at(2)];
-    const P = perspective((35 * Math.PI) / 180, this.canvas.width / this.canvas.height, 1, 600);
+    const P = perspective((35 * Math.PI) / 180, aspect, 1, 600);
     const V = lookAt(eye, this.center, u);
     return { eye, invVP: invert(mul(P, V)) };
   }
@@ -524,6 +552,7 @@ export class VolumeRenderer {
     gl.uniform1f(this.u.uAO, opts.ao && !opts.translucent ? 1 : 0);
     gl.uniform1f(this.u.uMode, opts.translucent ? 1 : 0);
     gl.uniform1f(this.u.uCut, Math.max(0, Math.min(0.8, opts.cut)));
+    gl.uniform1f(this.u.uCircle, this.scope ? 1 : 0);
     for (const [unit, t] of [[0, this.tex.col], [1, this.tex.nrm], [2, this.tex.occ], [3, this.tex.lab]] as const) {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_3D, t);
